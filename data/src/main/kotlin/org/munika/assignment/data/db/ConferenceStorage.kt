@@ -3,6 +3,7 @@ package org.munika.assignment.data.db
 import java.nio.file.Path
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.ConferenceId
+import org.munika.assignment.domain.repository.ConferenceTransferResult
 
 /**
  * Catalog and filesystem lifecycle boundary for local and synchronized conferences.
@@ -39,14 +40,14 @@ interface ConferenceStorage {
     suspend fun exportConference(conferenceId: ConferenceId, destinationPath: Path)
 
     /** Imports a detached local copy, optionally permitting an explicitly overridden synchronized source. */
-    suspend fun importConferenceAsNew(sourcePath: Path, allowSynchronizedSource: Boolean): Conference
+    suspend fun importConferenceAsNew(sourcePath: Path, allowSynchronizedSource: Boolean): ConferenceTransferResult
 
     /** Replaces conference contents while retaining the target identity and synchronized metadata. */
     suspend fun replaceConference(
         conferenceId: ConferenceId,
         sourcePath: Path,
         allowSynchronizedSource: Boolean,
-    ): Conference
+    ): ConferenceTransferResult
 
     /** Classifies a candidate file read-only from its embedded metadata and schema. */
     fun inspectFile(path: Path): MunAssignFileInspection

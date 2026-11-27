@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import org.munika.assignment.domain.model.CommitteeMode
+import org.munika.assignment.domain.model.SchoolCapacityBucket
 
 class ConferenceStatusImageRendererTest {
     @Test
@@ -17,8 +18,8 @@ class ConferenceStatusImageRendererTest {
             totalSlots = 64,
             occupiedSlots = 39,
             capacities = listOf(
-                CapacityStatus(CapacityBucket.HighSchool, 24, 14, 2, 1, 3, 4, 0),
-                CapacityStatus(CapacityBucket.University, 40, 25, 8, 4, 5, 0, 2),
+                CapacityStatus(SchoolCapacityBucket.HighSchool, 24, 14, 2, 1, 3, 4, 0),
+                CapacityStatus(SchoolCapacityBucket.University, 40, 25, 8, 4, 5, 0, 2),
             ),
             committees = List(12) { index ->
                 CommitteeStatus(
@@ -51,7 +52,7 @@ class ConferenceStatusImageRendererTest {
             lastMymunUpdateAt = null,
             totalSlots = 0,
             occupiedSlots = 0,
-            capacities = CapacityBucket.entries.map { bucket ->
+            capacities = SchoolCapacityBucket.entries.map { bucket ->
                 CapacityStatus(bucket, 0, 0, 0, 0, 0, 0, 0)
             },
             committees = emptyList(),

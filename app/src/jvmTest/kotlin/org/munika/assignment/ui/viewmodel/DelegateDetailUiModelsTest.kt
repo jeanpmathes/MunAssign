@@ -50,6 +50,7 @@ import org.munika.assignment.domain.model.ReservationDelegateLink
 import org.munika.assignment.domain.model.ReservationDelegateLinkId
 import org.munika.assignment.domain.model.ReservationId
 import org.munika.assignment.domain.model.ReservationLinkSource
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.domain.model.Slot
 import org.munika.assignment.domain.model.SlotId
 import org.munika.assignment.domain.model.StandardQuestionHandlingTypes
@@ -314,7 +315,7 @@ class DelegateDetailUiModelsTest {
 
         assertEquals(listOf("Charlie", "Alpha", "Zulu"), positions.map { it.label })
         assertEquals(
-            listOf(DelegateSchoolFit.Match, DelegateSchoolFit.Unknown, DelegateSchoolFit.Mismatch),
+            listOf(SchoolLevelFit.Match, SchoolLevelFit.Unknown, SchoolLevelFit.Mismatch),
             positions.map { it.schoolFit },
         )
         assertEquals(listOf(true, false, false), positions.map { it.fullyFits })

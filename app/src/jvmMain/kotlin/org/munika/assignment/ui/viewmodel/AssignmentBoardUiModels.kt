@@ -1,17 +1,20 @@
 package org.munika.assignment.ui.viewmodel
 
 import java.time.LocalDate
-import org.munika.assignment.domain.model.AnswerIssueSeverity
+import org.munika.assignment.domain.model.AssignmentAssessment
 import org.munika.assignment.domain.model.AssignmentStatus
 import org.munika.assignment.domain.model.Committee
 import org.munika.assignment.domain.model.CommitteeMode
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.Delegate
 import org.munika.assignment.domain.model.DelegateId
+import org.munika.assignment.domain.model.OpenIssueCounts
 import org.munika.assignment.domain.model.PaymentTier
+import org.munika.assignment.domain.model.PaymentTierFit
 import org.munika.assignment.domain.model.PendingAssignmentSwap
 import org.munika.assignment.domain.model.Position
 import org.munika.assignment.domain.model.Reservation
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.domain.model.Slot
 import org.munika.assignment.domain.model.StandardQuestionRoles
 import org.munika.assignment.domain.model.pendingAssignmentSwaps
@@ -139,16 +142,6 @@ data class AssignmentDelegateCandidateUiState(
     val isPendingElsewhere: Boolean = pendingAssignmentLabel != null
 }
 
-data class PaymentTierMismatchUiState(
-    val direction: PaymentTierMismatchDirection,
-    val acknowledged: Boolean,
-)
-
-enum class PaymentTierMismatchDirection {
-    ReducedIntoFull,
-    FullIntoReduced,
-}
-
 enum class SlotBoardStatus {
     Empty,
     Pending,
@@ -161,16 +154,12 @@ data class BoardScrollRequest(
     val requestId: Long = System.nanoTime(),
 )
 
-private data class DelegateIssueCounts(val warningCount: Int, val noticeCount: Int)
-
 fun Conference.toAssignmentBoardUiState(
     today: LocalDate = LocalDate.now(),
     swaps: Map<DelegateId, List<PendingAssignmentSwap>> = pendingAssignmentSwaps(),
 ): AssignmentBoardUiState {
     val slotByDelegateId: Map<DelegateId, Slot> = slots.mapNotNull { slot -> slot.delegate?.let { it.id to slot } }.toMap()
-    val issueCountsByDelegateId: Map<DelegateId, DelegateIssueCounts> = delegates.associate { delegate ->
-        delegate.id to DelegateIssueCounts(warningCount = delegate.warningCount(), noticeCount = delegate.noticeCount())
-    }
+    val issueCountsByDelegateId = delegates.associate { delegate -> delegate.id to delegate.openIssueCounts(today) }
 
     return AssignmentBoardUiState(
         conferenceId = id.value,
@@ -220,7 +209,7 @@ private fun List<Reservation>.toReservationReminderUiState(isHighSchool: Boolean
 
 private fun Position.toBoardUiState(
     slotByDelegateId: Map<DelegateId, Slot>,
-    issueCountsByDelegateId: Map<DelegateId, DelegateIssueCounts>,
+    issueCountsByDelegateId: Map<DelegateId, OpenIssueCounts>,
     today: LocalDate,
     swaps: Map<DelegateId, List<PendingAssignmentSwap>>,
 ): PositionBoardUiState {
@@ -243,7 +232,7 @@ private fun Position.toBoardUiState(
             slot.toBoardUiState(hasSwapOpportunity = !swaps[slot.delegate?.id].isNullOrEmpty())
         },
         interestedDelegates = interestedDelegates
-            .filter { it.visibleOnAssignmentBoard() }
+            .filter { it.isAssignmentEligible }
             .filter { it.id !in occupiedDelegateIds }
             .mapNotNull { delegate ->
                 val rank = delegate.preferences.firstOrNull { it.position === this }?.rank ?: return@mapNotNull null
@@ -261,12 +250,13 @@ private fun Position.toBoardUiState(
             }
             .sortedWith(compareBy<InterestedDelegateUiState> { it.preferenceRank }.thenBy { it.name }),
         assignmentCandidates = conference.delegates
-            .filter { it.visibleOnAssignmentBoard() }
+            .filter { it.isAssignmentEligible }
             .filter { slotByDelegateId[it.id]?.isAssigned != true }
             .map { delegate ->
                 val currentSlot = slotByDelegateId[delegate.id]
                 val issueCounts = issueCountsByDelegateId[delegate.id]
-                AssignmentDelegateCandidateUiState(
+                val assessment = delegate.assessAssignmentTo(this)
+                val candidate = AssignmentDelegateCandidateUiState(
                     id = delegate.id.value,
                     name = delegate.displayName,
                     preferenceRank = delegate.preferences.firstOrNull { it.position === this }?.rank,
@@ -275,18 +265,18 @@ private fun Position.toBoardUiState(
                     isHighSchooler = delegate.isHighSchooler,
                     warningCount = issueCounts?.warningCount ?: 0,
                     noticeCount = issueCounts?.noticeCount ?: 0,
-                    paymentTierMismatch = delegate.paymentTierMismatchFor(committee),
+                    paymentTierMismatch = assessment.paymentTier.toMismatchUiState(),
                 )
+                RankedAssignmentCandidate(candidate, assessment)
             }
             .sortedWith(
-                compareBy<AssignmentDelegateCandidateUiState> { it.assignmentSortRank }
-                    .thenBy { candidate ->
-                        conference.delegates.single { it.id.value == candidate.id }.paymentTierFitSortRank(committee)
-                    }
-                    .thenBy { it.highSchoolFitSortRank(effectiveCommitteeMode) }
-                    .thenBy { it.preferenceRank ?: Int.MAX_VALUE }
-                    .thenBy { it.name },
-            ),
+                compareBy<RankedAssignmentCandidate> { it.state.assignmentSortRank }
+                    .thenBy { it.assessment.paymentTier.fit.sortRank }
+                    .thenBy { it.assessment.schoolLevelFit == SchoolLevelFit.Mismatch }
+                    .thenBy { it.state.preferenceRank ?: Int.MAX_VALUE }
+                    .thenBy { it.state.name },
+            )
+            .map { it.state },
         versus = toVersusUiState(slotByDelegateId, today),
     )
 }
@@ -432,12 +422,9 @@ private fun Slot.toBoardUiState(hasSwapOpportunity: Boolean): SlotBoardUiState =
         delegateIsHighSchooler = delegate?.isHighSchooler == true,
         matchesDelegatePreference = matchesDelegatePreference,
         positionName = position.name,
-        paymentTierMismatch = delegate?.paymentTierMismatchFor(position.committee),
+        paymentTierMismatch = delegate?.assessPaymentTierIn(position.committee)?.toMismatchUiState(),
         hasSwapOpportunity = hasSwapOpportunity,
     )
-
-private fun Delegate.visibleOnAssignmentBoard(): Boolean =
-    isAssignmentEligible
 
 private fun Delegate.confirmedAssignmentLabel(currentSlot: Slot?): String? {
     if (currentSlot?.isAssigned != true) return null
@@ -451,39 +438,16 @@ private fun Delegate.pendingAssignmentLabel(currentSlot: Slot?): String? {
     return "${position.committee.displayName} (${position.name})"
 }
 
-private fun Delegate.warningCount(): Int =
-    answers.sumOf { answer -> answer.openIssues.count { it.severity == AnswerIssueSeverity.Warning } } +
-        openProfileIssues().count { it.severity == AnswerIssueSeverity.Warning } +
-        openSchoolAssignmentIssues().count { it.severity == AnswerIssueSeverity.Warning } +
-        openUnpaidAssignmentIssues().size +
-        openPaymentTierIssues().count { it.severity == AnswerIssueSeverity.Warning }
+private data class RankedAssignmentCandidate(
+    val state: AssignmentDelegateCandidateUiState,
+    val assessment: AssignmentAssessment,
+)
 
-private fun Delegate.noticeCount(): Int =
-    answers.sumOf { answer -> answer.openIssues.count { it.severity == AnswerIssueSeverity.Notice } } +
-        openProfileIssues().count { it.severity == AnswerIssueSeverity.Notice } +
-        openPaymentTierIssues().count { it.severity == AnswerIssueSeverity.Notice }
-
-internal fun Delegate.paymentTierMismatchFor(committee: Committee): PaymentTierMismatchUiState? {
-    val delegateTier = paymentTier ?: return null
-    val direction = when {
-        delegateTier == PaymentTier.Reduced && committee.paymentTier == PaymentTier.Full ->
-            PaymentTierMismatchDirection.ReducedIntoFull
-        delegateTier == PaymentTier.Full && committee.paymentTier == PaymentTier.Reduced ->
-            PaymentTierMismatchDirection.FullIntoReduced
-        else -> return null
-    }
-    val issue = requireNotNull(paymentTierIssueFor(committee))
-    return PaymentTierMismatchUiState(
-        direction = direction,
-        acknowledged = resolutionFor(questionId = null, issue = issue) != null,
-    )
-}
-
-private fun Delegate.paymentTierFitSortRank(committee: Committee): Int =
-    when {
-        paymentTier == committee.paymentTier -> 0
-        paymentTier == PaymentTier.Full && committee.paymentTier == PaymentTier.Reduced -> 1
-        else -> 2
+private val PaymentTierFit.sortRank: Int
+    get() = when (this) {
+        PaymentTierFit.Match -> 0
+        PaymentTierFit.FullIntoReduced -> 1
+        PaymentTierFit.ReducedIntoFull, PaymentTierFit.MissingTier, PaymentTierFit.NotApplicable -> 2
     }
 
 private val AssignmentDelegateCandidateUiState.assignmentSortRank: Int
@@ -491,12 +455,4 @@ private val AssignmentDelegateCandidateUiState.assignmentSortRank: Int
         confirmedAssignmentLabel != null -> 2
         pendingAssignmentLabel != null -> 1
         else -> 0
-    }
-
-private fun AssignmentDelegateCandidateUiState.highSchoolFitSortRank(mode: CommitteeMode?): Int =
-    when {
-        mode == null -> 0
-        mode == CommitteeMode.HighSchool && isHighSchooler -> 0
-        mode == CommitteeMode.University && !isHighSchooler -> 0
-        else -> 1
     }

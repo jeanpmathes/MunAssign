@@ -18,7 +18,7 @@ class QuestionAnswer(
             return if (delegate.paymentStatus == PaymentStatus.Unpaid &&
                 question.handling == StandardQuestionHandlingTypes.VisaSupport
             ) {
-                issues.filterNot { it.key == "Notice:Visa support requested." }
+                issues.filterNot { it.key == StandardQuestionHandlingTypes.VisaSupportRequestIssueKey }
             } else {
                 issues
             }

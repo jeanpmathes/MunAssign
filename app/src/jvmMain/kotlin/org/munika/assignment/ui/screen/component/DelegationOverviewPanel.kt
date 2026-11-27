@@ -44,6 +44,7 @@ import org.munika.assignment.ui.viewmodel.DelegationDelegateUiState
 import org.munika.assignment.ui.viewmodel.DelegationOverviewRowUiState
 import org.munika.assignment.ui.viewmodel.DelegationOverviewUiState
 import org.munika.assignment.ui.viewmodel.DelegationReservationUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun DelegationOverviewPanel(
@@ -162,7 +163,7 @@ private fun DelegationCard(
                                 Icon(
                                     Icons.Filled.Warning,
                                     contentDescription = "New delegation",
-                                    tint = NewDelegationColor,
+                                    tint = MunAssignColors.NeedsReview,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -192,7 +193,7 @@ private fun DelegationCard(
                             Icons.Filled.School,
                             contentDescription = schoolTooltip,
                             tint = if (delegation.isHighSchoolDelegation) {
-                                HighSchoolColor
+                                MunAssignColors.HighSchool
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -325,7 +326,7 @@ private fun DelegateSection(
                     }
                     if (delegate.isHighSchooler) {
                         BoardTooltip("High-school delegate") {
-                            Icon(Icons.Filled.School, contentDescription = "High-school delegate", tint = HighSchoolColor, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.School, contentDescription = "High-school delegate", tint = MunAssignColors.HighSchool, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -352,6 +353,3 @@ private fun InfoChip(text: String, tooltip: String) {
         }
     }
 }
-
-private val HighSchoolColor = Color(0xFF8E24AA)
-private val NewDelegationColor = Color(0xFFF9A825)

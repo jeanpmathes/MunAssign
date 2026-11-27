@@ -3,10 +3,10 @@ package org.munika.assignment.ui.viewmodel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
-import org.munika.assignment.domain.model.AnswerIssueSeverity
 import org.munika.assignment.domain.model.AssignmentStatus
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.Delegate
+import org.munika.assignment.domain.model.OpenIssueCounts
 import org.munika.assignment.domain.model.PaymentStatus
 import org.munika.assignment.domain.model.PaymentTier
 import org.munika.assignment.domain.model.Position
@@ -96,8 +96,11 @@ fun Conference.toDelegateListUiState(
     val difficultyScores = delegateDifficultyScores()
     val today = now.atZone(ZoneId.systemDefault()).toLocalDate()
     val rows = delegates
-        .filter { it.matchesControls(controls, today) }
-        .map { delegate -> delegate.toDelegateListRowUiState(now, today) }
+        .filter { it.matchesControls(controls) }
+        .mapNotNull { delegate ->
+            val counts = delegate.openIssueCounts(today)
+            if (controls.issuesOnly && counts.total == 0) null else delegate.toDelegateListRowUiState(now, counts)
+        }
         .sortedWith(delegateListComparator(controls.sort, difficultyScores))
     return DelegateListUiState(
         rows = rows,
@@ -131,7 +134,7 @@ fun DelegateListControlsUiState.applyPreset(preset: DelegateListPreset): Delegat
         )
     }
 
-private fun Delegate.matchesControls(controls: DelegateListControlsUiState, today: java.time.LocalDate): Boolean {
+private fun Delegate.matchesControls(controls: DelegateListControlsUiState): Boolean {
     if (!controls.includeUnpaid && paymentStatus != PaymentStatus.Paid) return false
     if (!controls.includeDeactivated && !active) return false
     if (toDelegateListAssignmentStatus() !in controls.includedAssignmentStatuses) return false
@@ -142,11 +145,10 @@ private fun Delegate.matchesControls(controls: DelegateListControlsUiState, toda
     if (controls.searchQuery.isNotBlank() && !displayName.contains(controls.searchQuery.trim(), ignoreCase = true)) return false
     val committeeId = controls.committeeId
     if (committeeId != null && preferences.none { it.position.committee.id.value == committeeId }) return false
-    if (controls.issuesOnly && issueCount(today) == 0) return false
     return true
 }
 
-private fun Delegate.toDelegateListRowUiState(now: Instant, today: java.time.LocalDate): DelegateListRowUiState {
+private fun Delegate.toDelegateListRowUiState(now: Instant, counts: OpenIssueCounts): DelegateListRowUiState {
     val currentSlot = currentSlot
     val assignmentStatus = toDelegateListAssignmentStatus()
     return DelegateListRowUiState(
@@ -167,8 +169,8 @@ private fun Delegate.toDelegateListRowUiState(now: Instant, today: java.time.Loc
             paymentTier == PaymentTier.Reduced -> "Reduced"
             else -> "Unassigned tier"
         },
-        warningCount = warningCount(today),
-        noticeCount = noticeCount(today),
+        warningCount = counts.warningCount,
+        noticeCount = counts.noticeCount,
         applicationAgeLabel = applicationAgeLabel(now),
         submittedAt = submittedAt,
         delegationName = delegation?.displayLabel,
@@ -213,20 +215,6 @@ private fun Delegate.paymentActiveTone(): DelegateStatusTone =
         paymentStatus == PaymentStatus.Unpaid -> DelegateStatusTone.Red
         else -> DelegateStatusTone.Green
     }
-
-private fun Delegate.warningCount(today: java.time.LocalDate): Int =
-    answers.sumOf { answer -> answer.openIssues.count { it.severity == AnswerIssueSeverity.Warning } } +
-        openProfileIssues(today).count { it.severity == AnswerIssueSeverity.Warning } +
-        openSchoolAssignmentIssues().count { it.severity == AnswerIssueSeverity.Warning } +
-        openUnpaidAssignmentIssues().size +
-        openPaymentTierIssues().count { it.severity == AnswerIssueSeverity.Warning }
-
-private fun Delegate.noticeCount(today: java.time.LocalDate): Int =
-    answers.sumOf { answer -> answer.openIssues.count { it.severity == AnswerIssueSeverity.Notice } } +
-        openProfileIssues(today).count { it.severity == AnswerIssueSeverity.Notice } +
-        openPaymentTierIssues().count { it.severity == AnswerIssueSeverity.Notice }
-
-private fun Delegate.issueCount(today: java.time.LocalDate): Int = warningCount(today) + noticeCount(today)
 
 private fun Delegate.applicationAgeLabel(now: Instant): String {
     val submitted = submittedAt ?: return "No submission"

@@ -570,6 +570,28 @@ class AssignmentBoardUiModelsTest {
     }
 
     @Test
+    fun `occupied slots with ineligible tiered delegates render without a tier mismatch`() {
+        val board = board(slotCount = 3, committeePaymentTier = PaymentTier.Full)
+        val occupants = listOf(
+            delegate(board.conference, "inactive-tiered", "Inactive", "Tiered", PaymentStatus.Paid, PaymentTier.Reduced, active = false),
+            delegate(board.conference, "submitted-tiered", "Submitted", "Tiered", PaymentStatus.Paid, PaymentTier.Reduced, active = true, applicationStatus = "Submitted"),
+            delegate(board.conference, "unpaid-tiered", "Unpaid", "Tiered", PaymentStatus.Unpaid, PaymentTier.Reduced, active = true),
+        )
+        board.conference.delegates.addAll(occupants)
+        board.france.slots.zip(occupants).forEachIndexed { index, (slot, occupant) ->
+            val source = if (index == 0) AssignmentSource.Application else AssignmentSource.Mymun
+            slot.assign(occupant, source, Instant.EPOCH)
+        }
+
+        val slots = board.conference.toAssignmentBoardUiState().committees.single()
+            .positions.single { it.name == "France" }.slots
+
+        assertEquals(occupants.map { it.displayName }, slots.map { it.delegateName })
+        assertEquals(listOf(SlotBoardStatus.Pending, SlotBoardStatus.Assigned, SlotBoardStatus.Assigned), slots.map { it.status })
+        assertTrue(slots.all { it.paymentTierMismatch == null })
+    }
+
+    @Test
     fun `payment tier compatibility sorts before school level fit`() {
         val board = board(
             isHighSchoolCommittee = true,

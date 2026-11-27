@@ -58,6 +58,7 @@ import org.munika.assignment.ui.viewmodel.ReservationConsumerUiState
 import org.munika.assignment.ui.viewmodel.ReservationDelegationOptionUiState
 import org.munika.assignment.ui.viewmodel.ReservationManagerUiState
 import org.munika.assignment.ui.viewmodel.ReservationSummaryUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun ReservationManagerDialog(
@@ -257,7 +258,7 @@ private fun ConsumerPill(consumer: ReservationConsumerUiState) {
         val suffix = if (consumer.sourceLabel == "Delegation") " (by delegation)" else ""
         Text("${consumer.delegateName}$suffix", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (consumer.isHighSchooler) {
-            Icon(Icons.Filled.School, contentDescription = "High-school delegate", tint = HighSchoolColor, modifier = Modifier.size(14.dp))
+            Icon(Icons.Filled.School, contentDescription = "High-school delegate", tint = MunAssignColors.HighSchool, modifier = Modifier.size(14.dp))
         }
     }
 }
@@ -421,5 +422,3 @@ private fun DelegationDropdown(
 private fun ReservationSummaryUiState.highSchoolUsedCount(): Int = highSchoolCount - remainingHighSchoolCount
 
 private fun ReservationSummaryUiState.universityUsedCount(): Int = universityCount - remainingUniversityCount
-
-private val HighSchoolColor = Color(0xFF8E24AA)

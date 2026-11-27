@@ -9,22 +9,30 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.munika.assignment.LastSelectedConferenceStore
 import org.munika.assignment.domain.model.AnswerIssueResolutionId
 import org.munika.assignment.domain.model.CommitteeId
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.CommitteeMode
 import org.munika.assignment.domain.model.ConferenceId
+import org.munika.assignment.domain.model.ConferenceSummary
 import org.munika.assignment.domain.model.DelegateCommentId
 import org.munika.assignment.domain.model.DelegateId
 import org.munika.assignment.domain.model.Delegation
 import org.munika.assignment.domain.model.DelegationId
 import org.munika.assignment.domain.model.MymunUpdateFilenameCandidate
+import org.munika.assignment.domain.model.MymunUpdateFilenameSignature
 import org.munika.assignment.domain.model.MymunUpdateFilenameSignatureId
 import org.munika.assignment.domain.model.PaymentTier
 import org.munika.assignment.domain.model.PositionId
@@ -33,6 +41,7 @@ import org.munika.assignment.domain.model.QuestionId
 import org.munika.assignment.domain.model.ReservationId
 import org.munika.assignment.domain.model.SlotId
 import org.munika.assignment.domain.repository.ConferenceRepository
+import org.munika.assignment.domain.repository.ConferenceTransferResult
 import org.munika.assignment.domain.repository.MissingPreference
 import org.munika.assignment.domain.repository.PreferenceCompletionSelection
 import org.munika.assignment.domain.repository.PreferenceCorrectionSelection
@@ -62,18 +71,20 @@ class MainViewModelTest {
             conferencesAfterCreate = listOf(conferenceA, conferenceB, created),
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        assertTrue(viewModel.createConference("Created"))
+        assertTrue(viewModel.management.createConference("Created"))
         runBlocking { createStarted.await() }
-        viewModel.selectConference("conference-b")
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
+        viewModel.session.selectConference("conference-b")
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         createResult.complete(created)
+        waitUntil { !viewModel.session.state.value.loading }
 
-        assertEquals(listOf("conference-a", "conference-b", "conference-created"), viewModel.state.value.conferences.map { it.id.value })
-        assertEquals("conference-b", viewModel.state.value.selectedConferenceId)
-        assertSame(conferenceB, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.conferenceActionError)
+        assertEquals(listOf("conference-a", "conference-b", "conference-created"), viewModel.session.state.value.conferenceEntries.map { it.id })
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertSame(conferenceB, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.management.conferenceActionError)
         viewModel.close()
     }
 
@@ -89,8 +100,8 @@ class MainViewModelTest {
             lastSelectedConferenceStore = store,
         )
 
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
-        assertEquals("conference-b", viewModel.state.value.selectedConferenceId)
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceB }
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
         assertEquals("conference-b", store.load())
         viewModel.close()
     }
@@ -107,8 +118,8 @@ class MainViewModelTest {
             lastSelectedConferenceStore = store,
         )
 
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
-        assertEquals("conference-a", viewModel.state.value.selectedConferenceId)
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
+        assertEquals("conference-a", viewModel.session.state.value.selectedConferenceId)
         assertEquals("conference-a", store.load())
         viewModel.close()
     }
@@ -121,12 +132,12 @@ class MainViewModelTest {
             createConferenceThrows = IllegalStateException("Database is locked."),
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        assertTrue(viewModel.createConference("New Conference"))
+        assertTrue(viewModel.management.createConference("New Conference"))
 
-        waitUntil { viewModel.state.value.conferenceActionError != null }
-        assertTrue("Database is locked." in requireNotNull(viewModel.state.value.conferenceActionError))
+        waitUntil { viewModel.session.state.value.management.conferenceActionError != null }
+        assertTrue("Database is locked." in requireNotNull(viewModel.session.state.value.management.conferenceActionError))
         viewModel.close()
     }
 
@@ -139,18 +150,18 @@ class MainViewModelTest {
             FakeConferenceRepository(initialConference = conferenceA, conferences = listOf(conferenceA, conferenceB)),
             lastSelectedConferenceStore = store,
         )
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
-        viewModel.openDelegateDetail("delegate-a")
-        viewModel.openDelegateList()
-        viewModel.openQuestionConfiguration()
-        viewModel.openReservationManager()
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
+        viewModel.delegates.openDelegateDetail("delegate-a")
+        viewModel.delegates.openDelegateList()
+        viewModel.questions.openQuestionConfiguration()
+        viewModel.reservations.openReservationManager()
 
-        viewModel.selectConference("conference-b")
+        viewModel.session.selectConference("conference-b")
 
-        assertNull(viewModel.state.value.selectedDelegateId)
-        assertFalse(viewModel.state.value.delegateListOpen)
-        assertFalse(viewModel.state.value.questionConfigurationOpen)
-        assertFalse(viewModel.state.value.reservationManagerOpen)
+        assertNull(viewModel.session.state.value.delegates.selectedDelegateId)
+        assertFalse(viewModel.session.state.value.delegates.delegateListOpen)
+        assertFalse(viewModel.session.state.value.questions.questionConfigurationOpen)
+        assertFalse(viewModel.session.state.value.reservations.reservationManagerOpen)
         assertEquals("conference-b", store.load())
         viewModel.close()
     }
@@ -167,11 +178,11 @@ class MainViewModelTest {
             conferencesAfterCreate = listOf(conferenceA, created),
         )
         val viewModel = viewModelWith(repository, lastSelectedConferenceStore = store)
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        assertTrue(viewModel.createConference("Created"))
+        assertTrue(viewModel.management.createConference("Created"))
 
-        waitUntil { viewModel.state.value.selectedConference === created }
+        waitUntil { viewModel.session.state.value.selectedConference === created }
         assertEquals("conference-created", store.load())
         viewModel.close()
     }
@@ -180,13 +191,13 @@ class MainViewModelTest {
     fun `delegation overview actions update open state`() {
         val viewModel = viewModelWith(FakeConferenceRepository())
 
-        viewModel.openDelegationOverview()
+        viewModel.reservations.openDelegationOverview()
 
-        assertTrue(viewModel.state.value.delegationOverviewOpen)
+        assertTrue(viewModel.session.state.value.reservations.delegationOverviewOpen)
 
-        viewModel.closeDelegationOverview()
+        viewModel.reservations.closeDelegationOverview()
 
-        assertFalse(viewModel.state.value.delegationOverviewOpen)
+        assertFalse(viewModel.session.state.value.reservations.delegationOverviewOpen)
         viewModel.close()
     }
 
@@ -194,34 +205,34 @@ class MainViewModelTest {
     fun `reservation manager actions update scoped state`() {
         val viewModel = viewModelWith(FakeConferenceRepository())
 
-        viewModel.openReservationManager(delegationId = "delegation")
+        viewModel.reservations.openReservationManager(delegationId = "delegation")
 
-        assertTrue(viewModel.state.value.reservationManagerOpen)
-        assertEquals("delegation", viewModel.state.value.reservationManagerDelegationId)
+        assertTrue(viewModel.session.state.value.reservations.reservationManagerOpen)
+        assertEquals("delegation", viewModel.session.state.value.reservations.reservationManagerDelegationId)
 
-        viewModel.closeReservationManager()
+        viewModel.reservations.closeReservationManager()
 
-        assertFalse(viewModel.state.value.reservationManagerOpen)
-        assertNull(viewModel.state.value.reservationManagerDelegationId)
+        assertFalse(viewModel.session.state.value.reservations.reservationManagerOpen)
+        assertNull(viewModel.session.state.value.reservations.reservationManagerDelegationId)
         viewModel.close()
     }
 
     @Test
     fun `opening delegation from reservation manager closes manager and targets delegation overview`() {
         val viewModel = viewModelWith(FakeConferenceRepository())
-        viewModel.openReservationManager(delegationId = "delegation")
+        viewModel.reservations.openReservationManager(delegationId = "delegation")
 
-        viewModel.openDelegationOverviewFor("delegation")
+        viewModel.reservations.openDelegationOverviewFor("delegation")
 
-        assertFalse(viewModel.state.value.reservationManagerOpen)
-        assertNull(viewModel.state.value.reservationManagerDelegationId)
-        assertTrue(viewModel.state.value.delegationOverviewOpen)
-        assertEquals("delegation", viewModel.state.value.delegationOverviewTargetId)
+        assertFalse(viewModel.session.state.value.reservations.reservationManagerOpen)
+        assertNull(viewModel.session.state.value.reservations.reservationManagerDelegationId)
+        assertTrue(viewModel.session.state.value.reservations.delegationOverviewOpen)
+        assertEquals("delegation", viewModel.session.state.value.reservations.delegationOverviewTargetId)
 
-        viewModel.closeDelegationOverview()
+        viewModel.reservations.closeDelegationOverview()
 
-        assertFalse(viewModel.state.value.delegationOverviewOpen)
-        assertNull(viewModel.state.value.delegationOverviewTargetId)
+        assertFalse(viewModel.session.state.value.reservations.delegationOverviewOpen)
+        assertNull(viewModel.session.state.value.reservations.delegationOverviewTargetId)
         viewModel.close()
     }
 
@@ -232,10 +243,10 @@ class MainViewModelTest {
         val repository = FakeConferenceRepository(initialConference = original, createdReservationConference = reserved)
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === original }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.createReservation(
+        viewModel.reservations.createReservation(
             conferenceId = "conference",
             name = "Alpha Hold",
             highSchoolCount = 2,
@@ -243,9 +254,9 @@ class MainViewModelTest {
             delegationId = "delegation",
         )
 
-        waitUntil { viewModel.state.value.selectedConference === reserved }
-        assertSame(reserved, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.reservationActionError)
+        waitUntil { viewModel.session.state.value.selectedConference === reserved }
+        assertSame(reserved, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.reservations.reservationActionError)
         assertEquals("conference", repository.createdReservationConferenceId)
         assertEquals("Alpha Hold", repository.createdReservationName)
         assertEquals(2, repository.createdReservationHighSchoolCount)
@@ -269,9 +280,9 @@ class MainViewModelTest {
         )
         val viewModel = viewModelWith(repository)
 
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        viewModel.createReservation(
+        viewModel.reservations.createReservation(
             conferenceId = "conference-a",
             name = "Alpha Hold",
             highSchoolCount = 1,
@@ -280,18 +291,16 @@ class MainViewModelTest {
         )
         runBlocking { createStarted.await() }
 
-        viewModel.selectConference("conference-b")
-        waitUntil {
-            viewModel.state.value.selectedConferenceId == "conference-b" &&
-                viewModel.state.value.selectedConference === conferenceB
-        }
+        viewModel.session.selectConference("conference-b")
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
 
         createResult.complete(updatedA)
 
-        waitUntil { !viewModel.state.value.loading }
-        assertEquals("conference-b", viewModel.state.value.selectedConferenceId)
-        assertSame(conferenceB, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.reservationActionError)
+        waitUntil { !viewModel.session.state.value.loading }
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertSame(conferenceB, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.reservations.reservationActionError)
         viewModel.close()
     }
 
@@ -304,17 +313,17 @@ class MainViewModelTest {
         )
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.removeDelegateReservation(conferenceId = "conference", delegateId = "delegate")
+        viewModel.reservations.removeDelegateReservation(conferenceId = "conference", delegateId = "delegate")
 
         waitUntil {
-            viewModel.state.value.delegateReservationActionError ==
+            viewModel.session.state.value.reservations.delegateReservationActionError ==
                 "Automatic reservation links are managed by delegation reconciliation."
         }
-        assertNull(viewModel.state.value.reservationActionError)
-        assertSame(conference, viewModel.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.reservations.reservationActionError)
+        assertSame(conference, viewModel.session.state.value.selectedConference)
         viewModel.close()
     }
 
@@ -325,14 +334,14 @@ class MainViewModelTest {
         val repository = FakeConferenceRepository(initialConference = original, committeeModeConference = updated)
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === original }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.setCommitteeMode("committee", CommitteeMode.Mapped)
+        viewModel.board.setCommitteeMode("committee", CommitteeMode.Mapped)
 
-        waitUntil { viewModel.state.value.selectedConference === updated }
-        assertSame(updated, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.boardActionError)
+        waitUntil { viewModel.session.state.value.selectedConference === updated }
+        assertSame(updated, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.workspaceActionError)
         assertEquals("conference", repository.committeeModeConferenceId)
         assertEquals("committee", repository.committeeModeCommitteeId)
         assertEquals(CommitteeMode.Mapped, repository.committeeModeMode)
@@ -353,17 +362,19 @@ class MainViewModelTest {
             committeeModeStarted = started,
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        viewModel.setCommitteeMode("committee", CommitteeMode.Mapped)
+        viewModel.board.setCommitteeMode("committee", CommitteeMode.Mapped)
         runBlocking { started.await() }
-        viewModel.selectConference("conference-b")
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
+        viewModel.session.selectConference("conference-b")
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         result.complete(Result.success(updatedA))
+        waitUntil { !viewModel.session.state.value.loading }
 
-        assertSame(conferenceB, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.boardActionError)
-        assertFalse(viewModel.state.value.loading)
+        assertSame(conferenceB, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.workspaceActionError)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -380,17 +391,19 @@ class MainViewModelTest {
             committeeModeStarted = started,
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        viewModel.setCommitteeMode("committee", CommitteeMode.Mapped)
+        viewModel.board.setCommitteeMode("committee", CommitteeMode.Mapped)
         runBlocking { started.await() }
-        viewModel.selectConference("conference-b")
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
+        viewModel.session.selectConference("conference-b")
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         result.complete(Result.failure(IllegalArgumentException("Conference A failed")))
+        waitUntil { !viewModel.session.state.value.loading }
 
-        assertSame(conferenceB, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.boardActionError)
-        assertFalse(viewModel.state.value.loading)
+        assertSame(conferenceB, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.workspaceActionError)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -400,13 +413,13 @@ class MainViewModelTest {
         val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference)) { _, _, _ ->
             UpdateResult(true, emptyList(), UpdateSummary(delegatesCreated = 4))
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("conference.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference.xlsx"))
 
-        waitUntil { viewModel.state.value.workbookUpdateNotice != null }
-        assertEquals("Update complete.", viewModel.state.value.workbookUpdateNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        waitUntil { viewModel.session.state.value.updates.workbookUpdateNotice != null }
+        assertEquals("Update complete.", viewModel.session.state.value.updates.workbookUpdateNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -415,15 +428,15 @@ class MainViewModelTest {
         val conference = Conference(ConferenceId("conference"), "KAMUN", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val transfer = FakeConferenceTransferRunner()
         val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference), conferenceTransfer = transfer)
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.exportConference("conference", Path.of("kamun.munassign"))
+        viewModel.management.exportConference("conference", Path.of("kamun.munassign"))
 
-        waitUntil { viewModel.state.value.transferNotice != null }
+        waitUntil { viewModel.session.state.value.management.transferNotice != null }
         assertEquals("conference", transfer.exportedConferenceId)
         assertEquals(Path.of("kamun.munassign"), transfer.exportDestinationPath)
-        assertEquals("Conference exported.", viewModel.state.value.transferNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        assertEquals("Conference exported.", viewModel.session.state.value.management.transferNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -449,20 +462,20 @@ class MainViewModelTest {
 
         runBlocking { conferenceLoadStarted.await() }
 
-        assertTrue(viewModel.state.value.startupLoading)
-        assertEquals("conference", viewModel.state.value.selectedConferenceId)
-        assertNull(viewModel.state.value.selectedConference)
+        assertTrue(viewModel.session.state.value.startupLoading)
+        assertEquals("conference", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
 
         loadedConference.complete(conference)
         runBlocking { exportStarted.await() }
 
-        assertTrue(viewModel.state.value.startupLoading)
-        assertSame(conference, viewModel.state.value.selectedConference)
+        assertTrue(viewModel.session.state.value.startupLoading)
+        assertSame(conference, viewModel.session.state.value.selectedConference)
 
         exportResult.complete(MarkdownSafetyExportResult(Path.of("markdown-exports"), emptyList(), emptyList()))
 
-        waitUntil { !viewModel.state.value.startupLoading }
-        assertFalse(viewModel.state.value.loading)
+        waitUntil { !viewModel.session.state.value.startupLoading }
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -472,13 +485,13 @@ class MainViewModelTest {
         store.save("missing-conference")
         val viewModel = viewModelWith(FakeConferenceRepository(), lastSelectedConferenceStore = store)
 
-        waitUntil { !viewModel.state.value.startupLoading }
+        waitUntil { !viewModel.session.state.value.startupLoading }
 
-        assertTrue(viewModel.state.value.conferences.isEmpty())
-        assertNull(viewModel.state.value.selectedConferenceId)
-        assertNull(viewModel.state.value.selectedConference)
+        assertTrue(viewModel.session.state.value.conferenceEntries.isEmpty())
+        assertNull(viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         assertNull(store.load())
-        assertFalse(viewModel.state.value.loading)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -488,17 +501,17 @@ class MainViewModelTest {
         val updated = Conference(ConferenceId("conference"), "Updated", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val repository = FakeConferenceRepository(initialConference = original, paymentTierConference = updated)
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === original }
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.setCommitteePaymentTier("committee", PaymentTier.Reduced)
-        waitUntil { viewModel.state.value.selectedConference === updated }
-        viewModel.setDelegatePaymentTier("delegate", PaymentTier.Full)
+        viewModel.board.setCommitteePaymentTier("committee", PaymentTier.Reduced)
+        waitUntil { viewModel.session.state.value.selectedConference === updated }
+        viewModel.delegates.setDelegatePaymentTier("delegate", PaymentTier.Full)
         waitUntil { repository.delegatePaymentTier == PaymentTier.Full }
 
         assertEquals(PaymentTier.Reduced, repository.committeePaymentTier)
         assertEquals("committee", repository.paymentTierCommitteeId)
         assertEquals("delegate", repository.paymentTierDelegateId)
-        assertNull(viewModel.state.value.boardActionError)
+        assertNull(viewModel.session.state.value.workspaceActionError)
         viewModel.close()
     }
 
@@ -522,16 +535,16 @@ class MainViewModelTest {
             staged = candidate
             UpdateResult(true, emptyList())
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("KAMUN-Autumn Summit.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("KAMUN-Autumn Summit.xlsx"))
 
         assertFalse(updateStarted)
-        val pending = requireNotNull(viewModel.state.value.pendingWorkbookUpdate)
+        val pending = requireNotNull(viewModel.session.state.value.updates.pendingWorkbookUpdate)
         assertEquals(listOf("Spring Summit"), pending.missingParts)
         assertEquals(listOf("Autumn Summit"), pending.unexpectedParts)
 
-        viewModel.confirmPendingWorkbookUpdate()
+        viewModel.updates.confirmPendingWorkbookUpdate()
 
         waitUntil { updateStarted }
         assertEquals(setOf("kamun", "autumn summit"), staged?.normalizedParts)
@@ -546,13 +559,13 @@ class MainViewModelTest {
             staged = candidate
             UpdateResult(true, emptyList())
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("mymun-2026-Applications-Export.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("mymun-2026-Applications-Export.xlsx"))
 
-        assertTrue(viewModel.state.value.pendingWorkbookUpdate?.emptyCandidate == true)
-        viewModel.confirmPendingWorkbookUpdate()
-        waitUntil { viewModel.state.value.workbookUpdateNotice != null }
+        assertTrue(viewModel.session.state.value.updates.pendingWorkbookUpdate?.emptyCandidate == true)
+        viewModel.updates.confirmPendingWorkbookUpdate()
+        waitUntil { viewModel.session.state.value.updates.workbookUpdateNotice != null }
         assertNull(staged)
         viewModel.close()
     }
@@ -577,12 +590,12 @@ class MainViewModelTest {
             staged = candidate
             UpdateResult(true, emptyList())
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("spring summit-kamun.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("spring summit-kamun.xlsx"))
 
         waitUntil { updateStarted }
-        assertNull(viewModel.state.value.pendingWorkbookUpdate)
+        assertNull(viewModel.session.state.value.updates.pendingWorkbookUpdate)
         assertNull(staged)
         viewModel.close()
     }
@@ -612,13 +625,13 @@ class MainViewModelTest {
                 conferences = listOf(conferenceA, conferenceB),
             ),
         )
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
-        viewModel.updateFromWorkbook(Path.of("KAMUN-Autumn Summit.xlsx"))
-        assertTrue(viewModel.state.value.pendingWorkbookUpdate != null)
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
+        viewModel.updates.updateFromWorkbook(Path.of("KAMUN-Autumn Summit.xlsx"))
+        assertTrue(viewModel.session.state.value.updates.pendingWorkbookUpdate != null)
 
-        viewModel.selectConference("conference-b")
+        viewModel.session.selectConference("conference-b")
 
-        assertNull(viewModel.state.value.pendingWorkbookUpdate)
+        assertNull(viewModel.session.state.value.updates.pendingWorkbookUpdate)
         viewModel.close()
     }
 
@@ -635,20 +648,20 @@ class MainViewModelTest {
             isHighSchoolDelegation = true,
         )
         val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference))
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.openDelegationReservationEditor("delegation")
+        viewModel.reservations.openDelegationReservationEditor("delegation")
 
-        val draft = requireNotNull(viewModel.state.value.delegationReservationDraft)
+        val draft = requireNotNull(viewModel.session.state.value.reservations.delegationReservationDraft)
         assertEquals("School Team", draft.name)
         assertEquals(5, draft.highSchoolCount)
         assertEquals(0, draft.universityCount)
         assertEquals("delegation", draft.delegationId)
 
-        viewModel.closeDelegationReservationEditor()
+        viewModel.reservations.closeDelegationReservationEditor()
 
-        assertNull(viewModel.state.value.delegationReservationDraft)
-        assertNull(viewModel.state.value.delegationReservationActionError)
+        assertNull(viewModel.session.state.value.reservations.delegationReservationDraft)
+        assertNull(viewModel.session.state.value.reservations.delegationReservationActionError)
         viewModel.close()
     }
 
@@ -665,11 +678,11 @@ class MainViewModelTest {
             createReservationStarted = createStarted,
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === original }
-        viewModel.openDelegationOverview()
-        viewModel.openDelegationReservationEditor("delegation")
+        waitUntil { viewModel.session.state.value.selectedConference === original }
+        viewModel.reservations.openDelegationOverview()
+        viewModel.reservations.openDelegationReservationEditor("delegation")
 
-        viewModel.createDelegationReservation(
+        viewModel.reservations.createDelegationReservation(
             conferenceId = "conference",
             name = "Alpha",
             highSchoolCount = 0,
@@ -678,13 +691,13 @@ class MainViewModelTest {
         )
 
         runBlocking { createStarted.await() }
-        assertTrue(viewModel.state.value.loading)
+        assertTrue(viewModel.session.state.value.loading)
         createResult.complete(reserved)
-        waitUntil { viewModel.state.value.selectedConference === reserved }
-        assertNull(viewModel.state.value.delegationReservationDraft)
-        assertNull(viewModel.state.value.delegationReservationActionError)
-        assertTrue(viewModel.state.value.delegationOverviewOpen)
-        assertFalse(viewModel.state.value.reservationManagerOpen)
+        waitUntil { viewModel.session.state.value.selectedConference === reserved }
+        assertNull(viewModel.session.state.value.reservations.delegationReservationDraft)
+        assertNull(viewModel.session.state.value.reservations.delegationReservationActionError)
+        assertTrue(viewModel.session.state.value.reservations.delegationOverviewOpen)
+        assertFalse(viewModel.session.state.value.reservations.reservationManagerOpen)
         assertEquals("Alpha", repository.createdReservationName)
         assertEquals(3, repository.createdReservationUniversityCount)
         viewModel.close()
@@ -699,15 +712,15 @@ class MainViewModelTest {
             createReservationThrows = IllegalArgumentException("Reservation cannot be created."),
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === conference }
-        viewModel.openDelegationReservationEditor("delegation")
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
+        viewModel.reservations.openDelegationReservationEditor("delegation")
 
-        viewModel.createDelegationReservation("conference", "Alpha", 0, 3, "delegation")
+        viewModel.reservations.createDelegationReservation("conference", "Alpha", 0, 3, "delegation")
 
-        waitUntil { viewModel.state.value.delegationReservationActionError != null }
-        assertEquals("Reservation cannot be created.", viewModel.state.value.delegationReservationActionError)
-        assertEquals("delegation", viewModel.state.value.delegationReservationDraft?.delegationId)
-        assertSame(conference, viewModel.state.value.selectedConference)
+        waitUntil { viewModel.session.state.value.reservations.delegationReservationActionError != null }
+        assertEquals("Reservation cannot be created.", viewModel.session.state.value.reservations.delegationReservationActionError)
+        assertEquals("delegation", viewModel.session.state.value.reservations.delegationReservationDraft?.delegationId)
+        assertSame(conference, viewModel.session.state.value.selectedConference)
         viewModel.close()
     }
 
@@ -727,14 +740,14 @@ class MainViewModelTest {
         reviewed.delegations += Delegation(DelegationId("delegation"), reviewed, "Alpha", null, 3, null)
         val repository = FakeConferenceRepository(initialConference = original, reviewedDelegationsConference = reviewed)
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === original }
-        viewModel.openDelegationOverview()
+        waitUntil { viewModel.session.state.value.selectedConference === original }
+        viewModel.reservations.openDelegationOverview()
 
-        viewModel.closeDelegationOverview()
+        viewModel.reservations.closeDelegationOverview()
 
-        assertFalse(viewModel.state.value.delegationOverviewOpen)
-        waitUntil { viewModel.state.value.selectedConference === reviewed }
-        assertFalse(requireNotNull(viewModel.state.value.selectedConference).delegations.single().needsReview)
+        assertFalse(viewModel.session.state.value.reservations.delegationOverviewOpen)
+        waitUntil { viewModel.session.state.value.selectedConference === reviewed }
+        assertFalse(requireNotNull(viewModel.session.state.value.selectedConference).delegations.single().needsReview)
         viewModel.close()
     }
 
@@ -755,15 +768,15 @@ class MainViewModelTest {
             reviewDelegationsThrows = IllegalStateException("Database is locked."),
         )
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === conference }
-        viewModel.openDelegationOverview()
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
+        viewModel.reservations.openDelegationOverview()
 
-        viewModel.closeDelegationOverview()
+        viewModel.reservations.closeDelegationOverview()
 
-        waitUntil { viewModel.state.value.boardActionError != null }
-        assertFalse(viewModel.state.value.delegationOverviewOpen)
-        assertTrue(requireNotNull(viewModel.state.value.selectedConference).delegations.single().needsReview)
-        assertTrue("Database is locked." in requireNotNull(viewModel.state.value.boardActionError))
+        waitUntil { viewModel.session.state.value.workspaceActionError != null }
+        assertFalse(viewModel.session.state.value.reservations.delegationOverviewOpen)
+        assertTrue(requireNotNull(viewModel.session.state.value.selectedConference).delegations.single().needsReview)
+        assertTrue("Database is locked." in requireNotNull(viewModel.session.state.value.workspaceActionError))
         viewModel.close()
     }
 
@@ -773,12 +786,12 @@ class MainViewModelTest {
         val updated = Conference(ConferenceId("conference"), "Updated", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val repository = FakeConferenceRepository(initialConference = original, delegationSchoolConference = updated)
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === original }
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.setDelegationHighSchoolStatus("delegation", isHighSchoolDelegation = true)
+        viewModel.reservations.setDelegationHighSchoolStatus("delegation", isHighSchoolDelegation = true)
 
-        waitUntil { viewModel.state.value.selectedConference === updated }
-        assertNull(viewModel.state.value.boardActionError)
+        waitUntil { viewModel.session.state.value.selectedConference === updated }
+        assertNull(viewModel.session.state.value.workspaceActionError)
         assertEquals("delegation", repository.delegationSchoolDelegationId)
         assertEquals(true, repository.delegationSchoolIsHighSchool)
         viewModel.close()
@@ -798,7 +811,7 @@ class MainViewModelTest {
 
         val startupCall = markdownExport.calls.first { it.trigger == MarkdownSafetyExportTrigger.Open }
         assertEquals(listOf("conference-a", "conference-b"), startupCall.conferenceIds)
-        assertNull(viewModel.state.value.transferNotice)
+        assertNull(viewModel.session.state.value.management.transferNotice)
         viewModel.close()
     }
 
@@ -820,6 +833,144 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `shutdown drains accepted operations before exporting the committed graph`() {
+        val initial = conference("initial")
+        val created = conference("created")
+        val started = CompletableDeferred<Unit>()
+        val result = CompletableDeferred<Conference>()
+        val export = FakeMarkdownSafetyExportRunner()
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(
+                initialConference = initial,
+                createdConferenceDeferred = result,
+                createConferenceStarted = started,
+                conferencesAfterCreate = listOf(initial, created),
+            ),
+            markdownSafetyExport = export,
+        )
+        assertTrue(viewModel.management.createConference(created.name))
+        runBlocking {
+            withTimeout(2.seconds) {
+                started.await()
+                val shutdown = async { viewModel.session.shutdown(drainTimeout = 2.seconds, exportTimeout = 1.seconds) }
+                yield()
+                assertTrue(viewModel.session.state.value.closing)
+                assertFalse(shutdown.isCompleted)
+                assertFalse(export.calls.any { it.trigger == MarkdownSafetyExportTrigger.Close })
+                result.complete(created)
+                assertNull(shutdown.await())
+            }
+        }
+        assertEquals(
+            listOf("initial", "created"),
+            export.calls.single { it.trigger == MarkdownSafetyExportTrigger.Close }.conferenceIds,
+        )
+    }
+
+    @Test
+    fun `shutdown reports a drain timeout without starting final export`() {
+        val initial = conference("initial")
+        val result = CompletableDeferred<Conference>()
+        val export = FakeMarkdownSafetyExportRunner()
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(initialConference = initial, createdConferenceDeferred = result),
+            markdownSafetyExport = export,
+        )
+        assertTrue(viewModel.management.createConference("pending"))
+        val warning = runBlocking { viewModel.session.shutdown(drainTimeout = 25.milliseconds) }
+        assertTrue("Conference operations did not finish" in requireNotNull(warning))
+        assertFalse(export.calls.any { it.trigger == MarkdownSafetyExportTrigger.Close })
+    }
+
+    @Test
+    fun `shutdown reports when only the final safety export times out`() {
+        val closeStarted = CompletableDeferred<Unit>()
+        val closeGate = CompletableDeferred<Unit>()
+        val export = object : MarkdownSafetyExportRunner {
+            override suspend fun exportAll(
+                conferences: List<Conference>,
+                trigger: MarkdownSafetyExportTrigger,
+            ): MarkdownSafetyExportResult {
+                if (trigger == MarkdownSafetyExportTrigger.Close) {
+                    closeStarted.complete(Unit)
+                    closeGate.await()
+                }
+                return MarkdownSafetyExportResult(Path.of("markdown-exports"), emptyList(), emptyList())
+            }
+        }
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(initialConference = conference("existing")),
+            markdownSafetyExport = export,
+        )
+
+        val warning = runBlocking { viewModel.session.shutdown(exportTimeout = 25.milliseconds) }
+
+        assertTrue(closeStarted.isCompleted)
+        assertTrue("Textual safety export on close timed out" in requireNotNull(warning))
+    }
+
+    @Test
+    fun `a cancelled final export returns a shutdown warning`() {
+        val export = object : MarkdownSafetyExportRunner {
+            override suspend fun exportAll(
+                conferences: List<Conference>,
+                trigger: MarkdownSafetyExportTrigger,
+            ): MarkdownSafetyExportResult {
+                if (trigger == MarkdownSafetyExportTrigger.Close) throw CancellationException("Export cancelled")
+                return MarkdownSafetyExportResult(Path.of("markdown-exports"), emptyList(), emptyList())
+            }
+        }
+        val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference("existing")), markdownSafetyExport = export)
+
+        val warning = viewModel.close()
+
+        assertEquals("Textual safety export on close was cancelled.", warning)
+    }
+
+    @Test
+    fun `committed import keeps its catalog entry when the imported graph cannot be refreshed`() {
+        val existing = conference("existing")
+        val imported = conference("imported")
+        val transfer = FakeConferenceTransferRunner(importedId = imported.id.value)
+        val repository = FakeConferenceRepository(
+            initialConference = existing,
+            conferences = listOf(existing, imported),
+            getConferenceOverride = { id -> if (id == existing.id) existing else null },
+        )
+        val viewModel = viewModelWith(repository, conferenceTransfer = transfer)
+
+        viewModel.management.importConferenceAsNew(Path.of("incoming.munassign"))
+
+        val state = viewModel.session.state.value
+        assertTrue(requireNotNull(state.management.transferNotice).message.startsWith("Conference imported. Could not refresh"))
+        assertEquals(listOf(existing.id.value, imported.id.value), state.conferenceEntries.map { it.id })
+        assertSame(existing, state.selectedConference)
+        viewModel.close()
+    }
+
+    @Test
+    fun `committed replacement discards the old graph if the replacement cannot be loaded`() {
+        val target = conference("target")
+        var available = true
+        val transfer = FakeConferenceTransferRunner(replacedId = target.id.value)
+        val repository = FakeConferenceRepository(
+            initialConference = target,
+            getConferenceOverride = { target.takeIf { available } },
+        )
+        val viewModel = viewModelWith(repository, conferenceTransfer = transfer)
+        viewModel.management.prepareReplaceConference(target.id.value, Path.of("replacement.munassign"))
+        available = false
+
+        viewModel.management.confirmPendingConferenceReplace()
+
+        val state = viewModel.session.state.value
+        assertTrue(requireNotNull(state.management.transferNotice).message.startsWith("Conference replaced. Could not refresh"))
+        assertEquals(target.id.value, state.selectedConferenceId)
+        assertNull(state.selectedConference)
+        viewModel.close()
+    }
+
+    @Test
     fun `startup markdown export failure emits concise notice without blocking load`() {
         val conference = Conference(ConferenceId("conference"), "KAMUN", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val markdownExport = FakeMarkdownSafetyExportRunner(
@@ -830,11 +981,11 @@ class MainViewModelTest {
             markdownSafetyExport = markdownExport,
         )
 
-        waitUntil { viewModel.state.value.transferNotice != null }
+        waitUntil { viewModel.session.state.value.management.transferNotice != null }
 
-        assertEquals("Textual safety export failed for 1 conference.", viewModel.state.value.transferNotice?.message)
-        assertFalse(viewModel.state.value.startupLoading)
-        assertFalse(viewModel.state.value.loading)
+        assertEquals("Textual safety export failed for 1 conference.", viewModel.session.state.value.management.transferNotice?.message)
+        assertFalse(viewModel.session.state.value.startupLoading)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -846,17 +997,17 @@ class MainViewModelTest {
         val transfer = FakeConferenceTransferRunner(importedId = "imported")
         val store = tempLastSelectedConferenceStore()
         val viewModel = viewModelWith(repository, conferenceTransfer = transfer, lastSelectedConferenceStore = store)
-        waitUntil { viewModel.state.value.selectedConference === existing }
+        waitUntil { viewModel.session.state.value.selectedConference === existing }
 
-        viewModel.importConferenceAsNew(Path.of("import.munassign"))
+        viewModel.management.importConferenceAsNew(Path.of("import.munassign"))
 
-        waitUntil { viewModel.state.value.transferNotice != null }
+        waitUntil { viewModel.session.state.value.management.transferNotice != null }
         assertEquals(Path.of("import.munassign"), transfer.importSourcePath)
-        assertEquals("imported", viewModel.state.value.selectedConferenceId)
-        assertSame(imported, viewModel.state.value.selectedConference)
+        assertEquals("imported", viewModel.session.state.value.selectedConferenceId)
+        assertSame(imported, viewModel.session.state.value.selectedConference)
         assertEquals("imported", store.load())
-        assertEquals("Conference imported.", viewModel.state.value.transferNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        assertEquals("Conference imported.", viewModel.session.state.value.management.transferNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -868,25 +1019,25 @@ class MainViewModelTest {
         val transfer = FakeConferenceTransferRunner(replacedId = "conference")
         val store = tempLastSelectedConferenceStore()
         val viewModel = viewModelWith(repository, conferenceTransfer = transfer, lastSelectedConferenceStore = store)
-        waitUntil { viewModel.state.value.selectedConference === replaced }
+        waitUntil { viewModel.session.state.value.selectedConference === replaced }
 
-        viewModel.prepareReplaceConference("conference", Path.of("replacement.munassign"))
+        viewModel.management.prepareReplaceConference("conference", Path.of("replacement.munassign"))
 
-        val pending = viewModel.state.value.pendingConferenceReplace
+        val pending = viewModel.session.state.value.management.pendingConferenceReplace
         assertEquals("conference", pending?.conferenceId)
         assertEquals(Path.of("replacement.munassign"), pending?.sourcePath)
         assertNull(transfer.replacedConferenceId)
 
-        viewModel.confirmPendingConferenceReplace()
+        viewModel.management.confirmPendingConferenceReplace()
 
-        waitUntil { viewModel.state.value.transferNotice != null }
+        waitUntil { viewModel.session.state.value.management.transferNotice != null }
         assertEquals("conference", transfer.replacedConferenceId)
         assertEquals(Path.of("replacement.munassign"), transfer.replaceSourcePath)
-        assertEquals("conference", viewModel.state.value.selectedConferenceId)
-        assertSame(replaced, viewModel.state.value.selectedConference)
+        assertEquals("conference", viewModel.session.state.value.selectedConferenceId)
+        assertSame(replaced, viewModel.session.state.value.selectedConference)
         assertEquals("conference", store.load())
-        assertEquals("Conference replaced.", viewModel.state.value.transferNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        assertEquals("Conference replaced.", viewModel.session.state.value.management.transferNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -895,13 +1046,13 @@ class MainViewModelTest {
         val conference = Conference(ConferenceId("conference"), "KAMUN", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val transfer = FakeConferenceTransferRunner(exportError = IllegalStateException("Disk is full."))
         val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference), conferenceTransfer = transfer)
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.exportConference("conference", Path.of("kamun.munassign"))
+        viewModel.management.exportConference("conference", Path.of("kamun.munassign"))
 
-        waitUntil { viewModel.state.value.transferNotice != null }
-        assertEquals("Export failed: Disk is full.", viewModel.state.value.transferNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        waitUntil { viewModel.session.state.value.management.transferNotice != null }
+        assertEquals("Export failed: Disk is full.", viewModel.session.state.value.management.transferNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -918,13 +1069,13 @@ class MainViewModelTest {
                 summary = UpdateSummary(warningCount = 2),
             )
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("conference.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference.xlsx"))
 
-        waitUntil { viewModel.state.value.workbookUpdateNotice != null }
-        assertEquals("Update complete with 2 warnings.", viewModel.state.value.workbookUpdateNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        waitUntil { viewModel.session.state.value.updates.workbookUpdateNotice != null }
+        assertEquals("Update complete with 2 warnings.", viewModel.session.state.value.updates.workbookUpdateNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -938,14 +1089,14 @@ class MainViewModelTest {
                 summary = UpdateSummary(blockingErrorCount = 1),
             )
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("conference.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference.xlsx"))
 
-        waitUntil { viewModel.state.value.workbookUpdateNotice != null }
-        assertEquals("Update failed: Countries sheet is missing.", viewModel.state.value.workbookUpdateNotice?.message)
-        assertNull(viewModel.state.value.pendingPreferenceCompletion)
-        assertFalse(viewModel.state.value.loading)
+        waitUntil { viewModel.session.state.value.updates.workbookUpdateNotice != null }
+        assertEquals("Update failed: Countries sheet is missing.", viewModel.session.state.value.updates.workbookUpdateNotice?.message)
+        assertNull(viewModel.session.state.value.updates.pendingPreferenceCompletion)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -955,13 +1106,13 @@ class MainViewModelTest {
         val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference)) { _, _, _ ->
             throw IllegalStateException("File could not be read.")
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("conference.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference.xlsx"))
 
-        waitUntil { viewModel.state.value.workbookUpdateNotice != null }
-        assertEquals("Update failed: File could not be read.", viewModel.state.value.workbookUpdateNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        waitUntil { viewModel.session.state.value.updates.workbookUpdateNotice != null }
+        assertEquals("Update failed: File could not be read.", viewModel.session.state.value.updates.workbookUpdateNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -969,12 +1120,12 @@ class MainViewModelTest {
     fun `rejected workbook selection emits notice without changing loading state`() {
         val conference = Conference(ConferenceId("conference"), "KAMUN", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference))
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.rejectWorkbookUpdate("Drop only one Excel file.")
+        viewModel.updates.rejectWorkbookUpdate("Drop only one Excel file.")
 
-        assertEquals("Drop only one Excel file.", viewModel.state.value.workbookUpdateNotice?.message)
-        assertFalse(viewModel.state.value.loading)
+        assertEquals("Drop only one Excel file.", viewModel.session.state.value.updates.workbookUpdateNotice?.message)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -989,17 +1140,19 @@ class MainViewModelTest {
             started.complete(Unit)
             result.await().getOrThrow()
         }
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        viewModel.updateFromWorkbook(Path.of("conference-a.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference-a.xlsx"))
         runBlocking { started.await() }
-        viewModel.selectConference("conference-b")
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
+        viewModel.session.selectConference("conference-b")
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         result.complete(Result.success(UpdateResult(true, emptyList(), UpdateSummary(delegatesCreated = 4))))
+        waitUntil { !viewModel.session.state.value.loading }
 
-        assertSame(conferenceB, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.workbookUpdateNotice)
-        assertFalse(viewModel.state.value.loading)
+        assertSame(conferenceB, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.updates.workbookUpdateNotice)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -1014,17 +1167,19 @@ class MainViewModelTest {
             started.complete(Unit)
             result.await().getOrThrow()
         }
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        viewModel.updateFromWorkbook(Path.of("conference-a.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference-a.xlsx"))
         runBlocking { started.await() }
-        viewModel.selectConference("conference-b")
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
+        viewModel.session.selectConference("conference-b")
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         result.complete(Result.failure(IllegalStateException("Conference A workbook failed")))
+        waitUntil { !viewModel.session.state.value.loading }
 
-        assertSame(conferenceB, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.workbookUpdateNotice)
-        assertFalse(viewModel.state.value.loading)
+        assertSame(conferenceB, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.updates.workbookUpdateNotice)
+        assertFalse(viewModel.session.state.value.loading)
         viewModel.close()
     }
 
@@ -1035,14 +1190,14 @@ class MainViewModelTest {
         val repository = FakeConferenceRepository(initialConference = original, positionMappedConference = updated)
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === original }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.setPositionMappedCommittee("position", "target-committee")
+        viewModel.board.setPositionMappedCommittee("position", "target-committee")
 
-        waitUntil { viewModel.state.value.selectedConference === updated }
-        assertSame(updated, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.boardActionError)
+        waitUntil { viewModel.session.state.value.selectedConference === updated }
+        assertSame(updated, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.workspaceActionError)
         assertEquals("conference", repository.positionMappedConferenceId)
         assertEquals("position", repository.positionMappedPositionId)
         assertEquals("target-committee", repository.positionMappedCommitteeId)
@@ -1053,20 +1208,20 @@ class MainViewModelTest {
     fun `notice manager actions update scoped state`() {
         val viewModel = viewModelWith(FakeConferenceRepository())
 
-        viewModel.openNoticeManager()
+        viewModel.questions.openNoticeManager()
 
-        assertTrue(viewModel.state.value.noticeManagerOpen)
-        assertNull(viewModel.state.value.noticeManagerDelegateId)
+        assertTrue(viewModel.session.state.value.questions.noticeManagerOpen)
+        assertNull(viewModel.session.state.value.questions.noticeManagerDelegateId)
 
-        viewModel.openDelegateNoticeManager(delegateId = "delegate")
+        viewModel.questions.openDelegateNoticeManager(delegateId = "delegate")
 
-        assertTrue(viewModel.state.value.noticeManagerOpen)
-        assertEquals("delegate", viewModel.state.value.noticeManagerDelegateId)
+        assertTrue(viewModel.session.state.value.questions.noticeManagerOpen)
+        assertEquals("delegate", viewModel.session.state.value.questions.noticeManagerDelegateId)
 
-        viewModel.closeNoticeManager()
+        viewModel.questions.closeNoticeManager()
 
-        assertFalse(viewModel.state.value.noticeManagerOpen)
-        assertNull(viewModel.state.value.noticeManagerDelegateId)
+        assertFalse(viewModel.session.state.value.questions.noticeManagerOpen)
+        assertNull(viewModel.session.state.value.questions.noticeManagerDelegateId)
         viewModel.close()
     }
 
@@ -1077,19 +1232,19 @@ class MainViewModelTest {
         val repository = FakeConferenceRepository(initialConference = original, resolvedConference = resolved)
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === original }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.resolveAnswerIssue(
+        viewModel.questions.resolveAnswerIssue(
             delegateId = "delegate",
             questionId = "question",
             issueKey = "Warning:Check",
             justification = "Reviewed",
         )
 
-        waitUntil { viewModel.state.value.selectedConference === resolved }
-        assertSame(resolved, viewModel.state.value.selectedConference)
-        assertNull(viewModel.state.value.boardActionError)
+        waitUntil { viewModel.session.state.value.selectedConference === resolved }
+        assertSame(resolved, viewModel.session.state.value.selectedConference)
+        assertNull(viewModel.session.state.value.workspaceActionError)
         assertEquals("delegate", repository.resolvedDelegateId)
         assertEquals("question", repository.resolvedQuestionId)
         assertEquals("Warning:Check", repository.resolvedIssueKey)
@@ -1103,18 +1258,18 @@ class MainViewModelTest {
         val repository = FakeConferenceRepository(initialConference = conference, resolveError = "Issue is no longer present.")
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.resolveAnswerIssue(
+        viewModel.questions.resolveAnswerIssue(
             delegateId = "delegate",
             questionId = null,
             issueKey = "Warning:Check",
             justification = null,
         )
 
-        waitUntil { viewModel.state.value.boardActionError == "Issue is no longer present." }
-        assertSame(conference, viewModel.state.value.selectedConference)
+        waitUntil { viewModel.session.state.value.workspaceActionError == "Issue is no longer present." }
+        assertSame(conference, viewModel.session.state.value.selectedConference)
         viewModel.close()
     }
 
@@ -1124,19 +1279,19 @@ class MainViewModelTest {
         val repository = FakeConferenceRepository(initialConference = conference, resolveThrows = IllegalStateException("Database is locked."))
         val viewModel = viewModelWith(repository)
 
-        viewModel.selectConference("conference")
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        viewModel.session.selectConference("conference")
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.resolveAnswerIssue(
+        viewModel.questions.resolveAnswerIssue(
             delegateId = "delegate",
             questionId = null,
             issueKey = "Warning:Check",
             justification = null,
         )
 
-        waitUntil { viewModel.state.value.boardActionError != null }
-        assertTrue("Issue could not be resolved" in requireNotNull(viewModel.state.value.boardActionError))
-        assertTrue("Database is locked." in requireNotNull(viewModel.state.value.boardActionError))
+        waitUntil { viewModel.session.state.value.workspaceActionError != null }
+        assertTrue("Issue could not be resolved" in requireNotNull(viewModel.session.state.value.workspaceActionError))
+        assertTrue("Database is locked." in requireNotNull(viewModel.session.state.value.workspaceActionError))
         viewModel.close()
     }
 
@@ -1146,14 +1301,14 @@ class MainViewModelTest {
         val updated = Conference(ConferenceId("conference"), "Selected delegates", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val repository = FakeConferenceRepository(initialConference = original, positionSelectionConference = updated)
         val viewModel = viewModelWith(repository)
-        waitUntil { viewModel.state.value.selectedConference === original }
+        waitUntil { viewModel.session.state.value.selectedConference === original }
 
-        viewModel.setPositionPendingAssignments("position", listOf("delegate-a", "delegate-b"))
+        viewModel.board.setPositionPendingAssignments("position", listOf("delegate-a", "delegate-b"))
 
-        waitUntil { viewModel.state.value.selectedConference === updated }
+        waitUntil { viewModel.session.state.value.selectedConference === updated }
         assertEquals("position", repository.positionSelectionPositionId)
         assertEquals(listOf("delegate-a", "delegate-b"), repository.positionSelectionDelegateIds)
-        assertNull(viewModel.state.value.boardActionError)
+        assertNull(viewModel.session.state.value.workspaceActionError)
         viewModel.close()
     }
 
@@ -1169,13 +1324,13 @@ class MainViewModelTest {
                 missingPreferences = listOf(MissingPreference(DelegateId("delegate"), 2)),
             )
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.updateFromWorkbook(Path.of("conference.xlsx"))
+        viewModel.updates.updateFromWorkbook(Path.of("conference.xlsx"))
 
-        waitUntil { viewModel.state.value.pendingPreferenceCompletion != null }
-        assertEquals(listOf(1, 2, 3), viewModel.state.value.pendingPreferenceCompletion?.preferenceRanks)
-        assertEquals(mapOf("delegate" to setOf(2)), viewModel.state.value.pendingPreferenceCompletion?.missingRanksByDelegateId)
+        waitUntil { viewModel.session.state.value.updates.pendingPreferenceCompletion != null }
+        assertEquals(listOf(1, 2, 3), viewModel.session.state.value.updates.pendingPreferenceCompletion?.preferenceRanks)
+        assertEquals(mapOf("delegate" to setOf(2)), viewModel.session.state.value.updates.pendingPreferenceCompletion?.missingRanksByDelegateId)
 
         val correction = PreferenceCorrectionSelection(
             DelegateId("delegate"),
@@ -1183,9 +1338,9 @@ class MainViewModelTest {
             PositionId("position"),
             PreferenceValueOrigin.Organizer,
         )
-        viewModel.savePreferenceCorrections(listOf(correction))
+        viewModel.updates.savePreferenceCorrections(listOf(correction))
 
-        waitUntil { viewModel.state.value.pendingPreferenceCompletion == null }
+        waitUntil { viewModel.session.state.value.updates.pendingPreferenceCompletion == null }
         assertEquals(listOf(correction), repository.savedPreferenceCorrections)
         viewModel.close()
     }
@@ -1202,13 +1357,13 @@ class MainViewModelTest {
                 missingPreferences = listOf(MissingPreference(DelegateId("delegate"), 1)),
             )
         }
-        waitUntil { viewModel.state.value.selectedConference === conference }
-        viewModel.updateFromWorkbook(Path.of("conference.xlsx"))
-        waitUntil { viewModel.state.value.pendingPreferenceCompletion != null }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
+        viewModel.updates.updateFromWorkbook(Path.of("conference.xlsx"))
+        waitUntil { viewModel.session.state.value.updates.pendingPreferenceCompletion != null }
 
-        viewModel.cancelPreferenceCompletion()
+        viewModel.updates.cancelPreferenceCompletion()
 
-        assertNull(viewModel.state.value.pendingPreferenceCompletion)
+        assertNull(viewModel.session.state.value.updates.pendingPreferenceCompletion)
         assertTrue(repository.savedPreferenceCompletions.isEmpty())
         viewModel.close()
     }
@@ -1242,14 +1397,14 @@ class MainViewModelTest {
             markdownSafetyExport = markdownExport,
         )
 
-        waitUntil { viewModel.state.value.transferNotice != null }
+        waitUntil { viewModel.session.state.value.management.transferNotice != null }
 
         assertEquals(listOf("local"), markdownExport.calls.first().conferenceIds)
         assertEquals(
             "Skipped 1 unavailable synchronized conference.",
-            viewModel.state.value.transferNotice?.message,
+            viewModel.session.state.value.management.transferNotice?.message,
         )
-        assertFalse(viewModel.state.value.startupLoading)
+        assertFalse(viewModel.session.state.value.startupLoading)
         viewModel.close()
     }
 
@@ -1264,16 +1419,16 @@ class MainViewModelTest {
         )
         val transfer = FakeConferenceTransferRunner()
         val viewModel = viewModelWith(repository, conferenceTransfer = transfer, workspace = workspace)
-        waitUntil { viewModel.state.value.selectedConference === shared }
+        waitUntil { viewModel.session.state.value.selectedConference === shared }
         val sourcePath = Path.of("shared.sync.munassign")
 
-        viewModel.importConferenceAsNew(sourcePath)
+        viewModel.management.importConferenceAsNew(sourcePath)
 
-        assertEquals(sourcePath, viewModel.state.value.pendingSynchronizedImportPath)
+        assertEquals(sourcePath, viewModel.session.state.value.management.pendingSynchronizedImportPath)
         assertNull(transfer.importSourcePath)
-        viewModel.connectPendingSynchronizedImport()
+        viewModel.management.connectPendingSynchronizedImport()
         waitUntil { workspace.connectedPath == sourcePath }
-        assertNull(viewModel.state.value.pendingSynchronizedImportPath)
+        assertNull(viewModel.session.state.value.management.pendingSynchronizedImportPath)
         viewModel.close()
     }
 
@@ -1296,13 +1451,13 @@ class MainViewModelTest {
             reloadedConference = shared,
         )
         val viewModel = viewModelWith(repository, workspace = workspace)
-        waitUntil { viewModel.state.value.selectedConference === local }
+        waitUntil { viewModel.session.state.value.selectedConference === local }
 
-        viewModel.reloadSynchronizedConference(shared.id.value)
+        viewModel.management.reloadSynchronizedConference(shared.id.value)
 
-        waitUntil { viewModel.state.value.selectedConference === shared }
+        waitUntil { viewModel.session.state.value.selectedConference === shared }
         assertEquals(shared.id.value, workspace.reloadedConferenceId)
-        assertEquals(shared.id.value, viewModel.state.value.selectedConferenceId)
+        assertEquals(shared.id.value, viewModel.session.state.value.selectedConferenceId)
         viewModel.close()
     }
 
@@ -1337,17 +1492,18 @@ class MainViewModelTest {
             reloadResult = reloadResult,
         )
         val viewModel = viewModelWith(repository, workspace = workspace)
-        waitUntil { viewModel.state.value.selectedConference === local }
+        waitUntil { viewModel.session.state.value.selectedConference === local }
 
-        viewModel.reloadSynchronizedConference(shared.id.value)
+        viewModel.management.reloadSynchronizedConference(shared.id.value)
         runBlocking { reloadStarted.await() }
-        viewModel.selectConference(other.id.value)
-        waitUntil { viewModel.state.value.selectedConference === other }
+        viewModel.session.selectConference(other.id.value)
+        assertEquals(other.id.value, viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
         reloadResult.complete(shared)
 
-        waitUntil { workspace.reloadCompleted }
-        assertEquals(other.id.value, viewModel.state.value.selectedConferenceId)
-        assertSame(other, viewModel.state.value.selectedConference)
+        waitUntil { !viewModel.session.state.value.loading }
+        assertEquals(other.id.value, viewModel.session.state.value.selectedConferenceId)
+        assertSame(other, viewModel.session.state.value.selectedConference)
         viewModel.close()
     }
 
@@ -1362,12 +1518,12 @@ class MainViewModelTest {
             conferencesAfterDelete = listOf(conferenceB),
         )
         val viewModel = viewModelWith(repository, lastSelectedConferenceStore = store)
-        waitUntil { viewModel.state.value.selectedConference === conferenceA }
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceA }
 
-        viewModel.deleteConference("conference-a")
+        viewModel.management.deleteConference("conference-a")
 
-        waitUntil { viewModel.state.value.selectedConference === conferenceB }
-        assertEquals("conference-b", viewModel.state.value.selectedConferenceId)
+        waitUntil { viewModel.session.state.value.selectedConference === conferenceB }
+        assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
         assertEquals("conference-b", store.load())
         viewModel.close()
     }
@@ -1382,15 +1538,151 @@ class MainViewModelTest {
             conferencesAfterDelete = emptyList(),
         )
         val viewModel = viewModelWith(repository, lastSelectedConferenceStore = store)
-        waitUntil { viewModel.state.value.selectedConference === conference }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
 
-        viewModel.deleteConference("conference")
+        viewModel.management.deleteConference("conference")
 
-        waitUntil { !viewModel.state.value.loading && viewModel.state.value.conferences.isEmpty() }
-        assertNull(viewModel.state.value.selectedConferenceId)
+        waitUntil { !viewModel.session.state.value.loading && viewModel.session.state.value.conferenceEntries.isEmpty() }
+        assertNull(viewModel.session.state.value.selectedConferenceId)
         assertNull(store.load())
         viewModel.close()
     }
+
+
+    @Test
+    fun `delayed import leaves the newer conference selected and reports success`() {
+        verifyDelayedTransferPreservesSelection(replacing = false)
+    }
+
+    @Test
+    fun `delayed replacement leaves the newer conference selected and reports success`() {
+        verifyDelayedTransferPreservesSelection(replacing = true)
+    }
+
+    private fun verifyDelayedTransferPreservesSelection(replacing: Boolean) {
+        val first = conference("first")
+        val next = conference("next")
+        val imported = conference("imported")
+        val transferStarted = CompletableDeferred<Unit>()
+        val transferGate = CompletableDeferred<Unit>()
+        val store = tempLastSelectedConferenceStore()
+        val transfer = FakeConferenceTransferRunner(
+            replacedId = first.id.value,
+            transferStarted = transferStarted,
+            transferGate = transferGate,
+        )
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(initialConference = first, conferences = listOf(first, next, imported)),
+            conferenceTransfer = transfer,
+            lastSelectedConferenceStore = store,
+        )
+        val source = Path.of("transfer.munassign")
+
+        if (replacing) {
+            viewModel.management.prepareReplaceConference(first.id.value, source)
+            viewModel.management.confirmPendingConferenceReplace()
+        } else {
+            viewModel.management.importConferenceAsNew(source)
+        }
+        assertTrue(transferStarted.isCompleted)
+        viewModel.session.selectConference(next.id.value)
+        assertEquals(next.id.value, viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
+
+        transferGate.complete(Unit)
+        waitUntil { !viewModel.session.state.value.loading }
+
+        assertSame(next, viewModel.session.state.value.selectedConference)
+        assertEquals(next.id.value, store.load())
+        val message = if (replacing) "Conference replaced." else "Conference imported."
+        assertEquals(message, viewModel.session.state.value.management.transferNotice?.message)
+        viewModel.close()
+    }
+
+    @Test
+    fun `switching away and back discards a load from the previous visit`() {
+        val first = conference("first")
+        val next = conference("next")
+        val stale = conference("first", "Stale")
+        val fresh = conference("first", "Fresh")
+        val staleGate = CompletableDeferred<Conference>()
+        val freshGate = CompletableDeferred<Conference>()
+        val freshStarted = CompletableDeferred<Unit>()
+        var firstLoads = 0
+        var gateLoads = false
+        val store = tempLastSelectedConferenceStore()
+        val repository = FakeConferenceRepository(
+            initialConference = first,
+            conferences = listOf(first, next),
+            getConferenceOverride = { id ->
+                when {
+                    id == next.id -> next
+                    !gateLoads -> first
+                    firstLoads++ == 0 -> staleGate.await()
+                    else -> {
+                        freshStarted.complete(Unit)
+                        freshGate.await()
+                    }
+                }
+            },
+        )
+        val viewModel = viewModelWith(repository, lastSelectedConferenceStore = store)
+        assertSame(first, viewModel.session.state.value.selectedConference)
+        gateLoads = true
+
+        viewModel.session.selectConference(first.id.value)
+        viewModel.session.selectConference(next.id.value)
+        viewModel.session.selectConference(first.id.value)
+        staleGate.complete(stale)
+        waitUntil { freshStarted.isCompleted }
+
+        assertEquals(first.id.value, viewModel.session.state.value.selectedConferenceId)
+        assertNull(viewModel.session.state.value.selectedConference)
+        assertTrue(viewModel.session.state.value.selectionLoading)
+        freshGate.complete(fresh)
+        waitUntil { !viewModel.session.state.value.loading }
+        assertSame(fresh, viewModel.session.state.value.selectedConference)
+        gateLoads = false
+        viewModel.close()
+    }
+
+    @Test
+    fun `operations run in submission order and remain busy until both finish`() {
+        val initial = conference("conference")
+        val mutationStarted = CompletableDeferred<Unit>()
+        val mutationResult = CompletableDeferred<Result<Conference>>()
+        val exportStarted = CompletableDeferred<Unit>()
+        val exportGate = CompletableDeferred<Unit>()
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(
+                initialConference = initial,
+                committeeModeStarted = mutationStarted,
+                committeeModeResultDeferred = mutationResult,
+            ),
+            conferenceTransfer = FakeConferenceTransferRunner(
+                exportStarted = exportStarted,
+                exportGate = exportGate,
+            ),
+        )
+
+        viewModel.board.setCommitteeMode("committee", CommitteeMode.HighSchool)
+        assertTrue(mutationStarted.isCompleted)
+        viewModel.management.exportConference(initial.id.value, Path.of("export.munassign"))
+        assertFalse(exportStarted.isCompleted)
+        assertTrue(viewModel.session.state.value.loading)
+
+        mutationResult.complete(Result.success(initial))
+        waitUntil { exportStarted.isCompleted }
+        assertTrue(viewModel.session.state.value.loading)
+
+        exportGate.complete(Unit)
+        waitUntil { !viewModel.session.state.value.loading }
+        assertEquals("Conference exported.", viewModel.session.state.value.management.transferNotice?.message)
+        viewModel.close()
+    }
+
+    private fun conference(id: String, name: String = id): Conference =
+        Conference(ConferenceId(id), name, createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
 
     private fun viewModelWith(
         repository: ConferenceRepository,
@@ -1424,6 +1716,8 @@ class MainViewModelTest {
         check(predicate()) { "Timed out waiting for ViewModel state." }
     }
 }
+
+private fun MainViewModel.close(): String? = runBlocking { shutdown() }
 
 private fun Conference.synchronizedListItem(displayOrder: Int = 0): ConferenceListItem = ConferenceListItem(
     id = id.value,
@@ -1479,10 +1773,6 @@ private class FakeConferenceWorkspaceRunner(
 
     override fun inspectFile(path: Path): ConferenceFileInspection = fileInspection
 
-    override suspend fun importSynchronizedAsNew(path: Path): Conference = error("Not used by this test.")
-
-    override suspend fun replaceFromSynchronized(conferenceId: String, path: Path): Conference =
-        error("Not used by this test.")
 }
 
 private class FakeConferenceTransferRunner(
@@ -1490,6 +1780,10 @@ private class FakeConferenceTransferRunner(
     private val replacedId: String = "replaced",
     private val exportError: Exception? = null,
     private val importError: Exception? = null,
+    private val transferStarted: CompletableDeferred<Unit>? = null,
+    private val transferGate: CompletableDeferred<Unit>? = null,
+    private val exportStarted: CompletableDeferred<Unit>? = null,
+    private val exportGate: CompletableDeferred<Unit>? = null,
 ) : ConferenceTransferRunner {
     var exportedConferenceId: String? = null
         private set
@@ -1504,21 +1798,31 @@ private class FakeConferenceTransferRunner(
 
     override suspend fun exportConference(conferenceId: String, destinationPath: Path) {
         exportError?.let { throw it }
+        exportStarted?.complete(Unit)
+        exportGate?.await()
         exportedConferenceId = conferenceId
         exportDestinationPath = destinationPath
     }
 
-    override suspend fun importConferenceAsNew(sourcePath: Path): String {
+    override suspend fun importConferenceAsNew(sourcePath: Path, allowSynchronizedSource: Boolean): ConferenceTransferResult {
         importError?.let { throw it }
+        transferStarted?.complete(Unit)
+        transferGate?.await()
         importSourcePath = sourcePath
-        return importedId
+        return ConferenceTransferResult(ConferenceId(importedId))
     }
 
-    override suspend fun replaceConference(targetConferenceId: String, sourcePath: Path): String {
+    override suspend fun replaceConference(
+        targetConferenceId: String,
+        sourcePath: Path,
+        allowSynchronizedSource: Boolean,
+    ): ConferenceTransferResult {
         importError?.let { throw it }
+        transferStarted?.complete(Unit)
+        transferGate?.await()
         replacedConferenceId = targetConferenceId
         replaceSourcePath = sourcePath
-        return replacedId
+        return ConferenceTransferResult(ConferenceId(replacedId))
     }
 }
 
@@ -1581,6 +1885,7 @@ private class FakeConferenceRepository(
     private val getConferenceStarted: CompletableDeferred<Unit>? = null,
     private val getConferenceDeferred: CompletableDeferred<Conference?>? = null,
     private val conferencesAfterDelete: List<Conference>? = null,
+    private val getConferenceOverride: (suspend (ConferenceId) -> Conference?)? = null,
 ) : ConferenceRepository {
     private var conferenceCreated: Boolean = false
     private var conferenceDeleted: Boolean = false
@@ -1635,7 +1940,13 @@ private class FakeConferenceRepository(
     var savedPreferenceCorrections: List<PreferenceCorrectionSelection> = emptyList()
         private set
 
-    override suspend fun listConferences(): List<Conference> =
+    override suspend fun listConferences(): List<ConferenceSummary> =
+        currentConferences().mapIndexed { index, conference -> ConferenceSummary(conference.id, conference.name, index) }
+
+    override suspend fun listMymunUpdateFilenameSignatures(conferenceId: ConferenceId): List<MymunUpdateFilenameSignature> =
+        currentConferences().first { it.id == conferenceId }.mymunUpdateFilenameSignatures.toList()
+
+    private fun currentConferences(): List<Conference> =
         when {
             conferenceDeleted -> conferencesAfterDelete ?: conferences
             conferenceCreated -> conferencesAfterCreate ?: conferences
@@ -1881,9 +2192,10 @@ private class FakeConferenceRepository(
         requireNotNull(initialConference)
 
     override suspend fun getConference(conferenceId: ConferenceId): Conference? {
+        getConferenceOverride?.let { return it(conferenceId) }
         getConferenceStarted?.complete(Unit)
         getConferenceDeferred?.let { return it.await() }
-        return listConferences().firstOrNull { it.id == conferenceId }
+        return currentConferences().firstOrNull { it.id == conferenceId }
     }
 
     private fun unsupported(): Nothing = error("Not needed for this test.")

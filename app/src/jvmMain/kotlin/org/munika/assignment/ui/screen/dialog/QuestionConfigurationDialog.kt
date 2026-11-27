@@ -68,13 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import org.munika.assignment.domain.model.AnswerRule
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.HighSchoolerStatus
 import org.munika.assignment.domain.model.LanguageLevel
-import org.munika.assignment.domain.model.MinimumSentenceCount
 import org.munika.assignment.domain.model.MunExperienceLevel
-import org.munika.assignment.domain.model.NoticeWhenAffirmative
 import org.munika.assignment.domain.model.QuestionConfiguration
 import org.munika.assignment.domain.model.StandardQuestionHandlingTypes
 import org.munika.assignment.domain.model.StandardQuestionRoles
@@ -84,6 +81,7 @@ import org.munika.assignment.ui.viewmodel.QuestionConfigurationListUiState
 import org.munika.assignment.ui.viewmodel.normalizedForSave
 import org.munika.assignment.ui.viewmodel.toEditableQuestionConfigurationUiStates
 import org.munika.assignment.ui.viewmodel.validationErrors
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun QuestionConfigurationDialog(
@@ -208,7 +206,9 @@ fun QuestionConfigurationDialog(
                     editStates = editStates.replaceQuestion(
                         question.copy(
                             handlingTypeId = handlingId,
-                            rules = defaultRulesForHandling(handlingId),
+                            rules = StandardQuestionHandlingTypes.defaultRulesFor(
+                                StandardQuestionHandlingTypes.fromId(handlingId),
+                            ),
                         ),
                     )
                     handlingTargetId = null
@@ -319,15 +319,15 @@ private fun RoleCapsule(selectedRoleId: String?, onSelect: (String?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val role = StandardQuestionRoles.fromId(selectedRoleId)
     val color = when (role) {
-        StandardQuestionRoles.ExperienceLevel -> Color(0xFFE7D7FF)
-        StandardQuestionRoles.HighSchoolerStatus -> Color(0xFFF0C8F5)
-        StandardQuestionRoles.LanguageLevel -> Color(0xFFD6EEDC)
+        StandardQuestionRoles.ExperienceLevel -> MunAssignColors.ExperienceRoleContainer
+        StandardQuestionRoles.HighSchoolerStatus -> MunAssignColors.HighSchoolRoleContainer
+        StandardQuestionRoles.LanguageLevel -> MunAssignColors.LanguageRoleContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val contentColor = when (role) {
-        StandardQuestionRoles.ExperienceLevel -> Color(0xFF3F146F)
-        StandardQuestionRoles.HighSchoolerStatus -> Color(0xFF7B1FA2)
-        StandardQuestionRoles.LanguageLevel -> Color(0xFF173F29)
+        StandardQuestionRoles.ExperienceLevel -> MunAssignColors.ExperienceRoleContent
+        StandardQuestionRoles.HighSchoolerStatus -> MunAssignColors.HighSchoolRoleContent
+        StandardQuestionRoles.LanguageLevel -> MunAssignColors.LanguageRoleContent
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(shape = RoundedCornerShape(999.dp), color = color, contentColor = contentColor) {
@@ -604,13 +604,6 @@ private fun TooltipIconButton(
         }
     }
 }
-
-private fun defaultRulesForHandling(handlingId: String): List<AnswerRule> =
-    when (handlingId) {
-        StandardQuestionHandlingTypes.CommitteeChoiceExplanation.id -> listOf(MinimumSentenceCount(3))
-        StandardQuestionHandlingTypes.VisaSupport.id -> listOf(NoticeWhenAffirmative("Visa support requested."))
-        else -> emptyList()
-    }
 
 private fun handlingLabel(handlingId: String): String =
     when (handlingId) {

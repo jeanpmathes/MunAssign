@@ -5,7 +5,6 @@ import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
-import org.sqlite.SQLiteConfig
 
 /** Persisted role of a MunAssign SQLite file. */
 enum class MunAssignFileKind {
@@ -53,56 +52,7 @@ class MunAssignFileInspector {
             return MunAssignFileInspection.Invalid("The selected file does not exist.")
         }
         return runCatching {
-            readOnlyConnection(path).use connectionUse@ { connection ->
-                if (!connection.tableExists("schema_migrations")) {
-                    return@connectionUse MunAssignFileInspection.Invalid("The selected file is not a MunAssign file.")
-                }
-                val version = connection.querySingleInt("SELECT MAX(version) FROM schema_migrations")
-                    ?: return@connectionUse MunAssignFileInspection.Invalid("The selected file has no schema version.")
-                val conferences = if (connection.tableExists("conferences")) {
-                    connection.createStatement().use { statement ->
-                        statement.executeQuery("SELECT id, name FROM conferences ORDER BY rowid").use { result ->
-                            buildList {
-                                while (result.next()) add(result.getString("id") to result.getString("name"))
-                            }
-                        }
-                    }
-                } else {
-                    emptyList()
-                }
-                if (!connection.tableExists("munassign_file_metadata")) {
-                    return@connectionUse MunAssignFileInspection.LegacyTransfer(
-                        schemaVersion = version,
-                        conferenceId = conferences.singleOrNull()?.first,
-                        conferenceName = conferences.singleOrNull()?.second,
-                        conferenceCount = conferences.size,
-                    )
-                }
-                val metadata = connection.createStatement().use { statement ->
-                    statement.executeQuery(
-                        "SELECT file_id, kind FROM munassign_file_metadata WHERE singleton = 1",
-                    ).use { result ->
-                        if (!result.next()) null else {
-                            val kind = runCatching { MunAssignFileKind.valueOf(result.getString("kind")) }.getOrNull()
-                                ?: return@connectionUse MunAssignFileInspection.Invalid(
-                                    "The selected file has an unknown MunAssign file kind.",
-                                    version,
-                                )
-                            MunAssignFileMetadata(result.getString("file_id"), kind)
-                        }
-                    }
-                } ?: return@connectionUse MunAssignFileInspection.Invalid(
-                    "The selected file has no MunAssign file identity.",
-                    version,
-                )
-                MunAssignFileInspection.Valid(
-                    metadata = metadata,
-                    schemaVersion = version,
-                    conferenceId = conferences.singleOrNull()?.first,
-                    conferenceName = conferences.singleOrNull()?.second,
-                    conferenceCount = conferences.size,
-                )
-            }
+            readSqliteSnapshot(path, ::inspect)
         }.getOrElse { exception ->
             MunAssignFileInspection.Invalid(
                 message = if (exception is SecurityException || exception is java.nio.file.AccessDeniedException) {
@@ -115,14 +65,89 @@ class MunAssignFileInspector {
         }
     }
 
-    private fun readOnlyConnection(path: Path): Connection {
-        val config = SQLiteConfig().apply {
-            setReadOnly(true)
-            setBusyTimeout(5000)
+    /** Reads identity within the caller's current SQLite transaction. */
+    internal fun inspect(connection: Connection): MunAssignFileInspection {
+        if (!connection.tableExists("schema_migrations")) {
+            return MunAssignFileInspection.Invalid("The selected file is not a MunAssign file.")
         }
-        return DriverManager.getConnection("jdbc:sqlite:${path.toAbsolutePath()}", config.toProperties())
+        val version = connection.querySingleInt("SELECT MAX(version) FROM schema_migrations")
+            ?: return MunAssignFileInspection.Invalid("The selected file has no schema version.")
+        val conferences = if (connection.tableExists("conferences")) {
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT id, name FROM conferences ORDER BY rowid").use { result ->
+                    buildList {
+                        while (result.next()) add(result.getString("id") to result.getString("name"))
+                    }
+                }
+            }
+        } else {
+            emptyList()
+        }
+        if (!connection.tableExists("munassign_file_metadata")) {
+            return MunAssignFileInspection.LegacyTransfer(
+                schemaVersion = version,
+                conferenceId = conferences.singleOrNull()?.first,
+                conferenceName = conferences.singleOrNull()?.second,
+                conferenceCount = conferences.size,
+            )
+        }
+        val metadata = connection.createStatement().use { statement ->
+            statement.executeQuery(
+                "SELECT file_id, kind FROM munassign_file_metadata WHERE singleton = 1",
+            ).use { result ->
+                if (!result.next()) null else {
+                    val kind = runCatching { MunAssignFileKind.valueOf(result.getString("kind")) }.getOrNull()
+                        ?: return MunAssignFileInspection.Invalid(
+                            "The selected file has an unknown MunAssign file kind.",
+                            version,
+                        )
+                    MunAssignFileMetadata(result.getString("file_id"), kind)
+                }
+            }
+        } ?: return MunAssignFileInspection.Invalid(
+            "The selected file has no MunAssign file identity.",
+            version,
+        )
+        return MunAssignFileInspection.Valid(
+            metadata = metadata,
+            schemaVersion = version,
+            conferenceId = conferences.singleOrNull()?.first,
+            conferenceName = conferences.singleOrNull()?.second,
+            conferenceCount = conferences.size,
+        )
     }
 }
+
+/** Validates synchronized file identity without opening the database for writes or migration. */
+internal fun MunAssignFileInspection.requireSynchronizedIdentity(
+    expectedFileId: String?,
+    expectedConferenceId: String?,
+): MunAssignFileInspection.Valid {
+    val valid = this as? MunAssignFileInspection.Valid ?: throw IllegalArgumentException(
+        when (this) {
+            is MunAssignFileInspection.Invalid -> message
+            is MunAssignFileInspection.LegacyTransfer -> "The selected file is a normal legacy transfer, not a synchronized conference."
+            else -> "The selected file is not a synchronized conference."
+        },
+    )
+    require(valid.metadata.kind == MunAssignFileKind.SynchronizedConference) {
+        "The selected file is not a synchronized conference. Import it instead."
+    }
+    require(valid.conferenceCount == 1 && valid.conferenceId != null && valid.conferenceName != null) {
+        "Synchronized conference files must contain exactly one conference."
+    }
+    require(expectedFileId == null || valid.metadata.fileId == expectedFileId) {
+        "The selected file is a different synchronized conference."
+    }
+    require(expectedConferenceId == null || valid.conferenceId == expectedConferenceId) {
+        "The synchronized file identity no longer matches its link."
+    }
+    return valid
+}
+
+internal fun MunAssignFileInspection.Valid.matchesSynchronizedIdentity(fileId: String, conferenceId: String): Boolean =
+    metadata.kind == MunAssignFileKind.SynchronizedConference &&
+        conferenceCount == 1 && metadata.fileId == fileId && this.conferenceId == conferenceId
 
 /** Updates the file marker after a database has been created and migrated. */
 class MunAssignFileMetadataStore(

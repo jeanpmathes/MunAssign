@@ -20,6 +20,7 @@ import org.munika.assignment.data.excel.MymunWorkbookUpdater
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.ConferenceId
 import org.munika.assignment.domain.repository.ConferenceRepository
+import org.munika.assignment.domain.repository.ConferenceTransferResult
 import org.munika.assignment.domain.usecase.ListConferencesUseCase
 import org.munika.assignment.export.MarkdownSafetyExportService
 import org.munika.assignment.export.ConferenceStatusImageClipboard
@@ -79,15 +80,17 @@ private fun ConferenceStorage.transferRunner(): ConferenceTransferRunner = objec
         this@transferRunner.exportConference(ConferenceId(conferenceId), destinationPath)
     }
 
-    override suspend fun importConferenceAsNew(sourcePath: Path): String =
-        this@transferRunner.importConferenceAsNew(sourcePath, allowSynchronizedSource = false).id.value
+    override suspend fun importConferenceAsNew(
+        sourcePath: Path,
+        allowSynchronizedSource: Boolean,
+    ): ConferenceTransferResult = this@transferRunner.importConferenceAsNew(sourcePath, allowSynchronizedSource)
 
-    override suspend fun replaceConference(targetConferenceId: String, sourcePath: Path): String =
-        this@transferRunner.replaceConference(
-            ConferenceId(targetConferenceId),
-            sourcePath,
-            allowSynchronizedSource = false,
-        ).id.value
+    override suspend fun replaceConference(
+        targetConferenceId: String,
+        sourcePath: Path,
+        allowSynchronizedSource: Boolean,
+    ): ConferenceTransferResult =
+        this@transferRunner.replaceConference(ConferenceId(targetConferenceId), sourcePath, allowSynchronizedSource)
 }
 
 private fun ConferenceStorage.workspaceRunner(): ConferenceWorkspaceRunner = object : ConferenceWorkspaceRunner {
@@ -120,11 +123,6 @@ private fun ConferenceStorage.workspaceRunner(): ConferenceWorkspaceRunner = obj
     override fun inspectFile(path: Path): ConferenceFileInspection =
         this@workspaceRunner.inspectFile(path).toUiInspection()
 
-    override suspend fun importSynchronizedAsNew(path: Path): Conference =
-        this@workspaceRunner.importConferenceAsNew(path, allowSynchronizedSource = true)
-
-    override suspend fun replaceFromSynchronized(conferenceId: String, path: Path): Conference =
-        this@workspaceRunner.replaceConference(ConferenceId(conferenceId), path, allowSynchronizedSource = true)
 }
 
 private fun ConferenceCatalogEntry.toListItem(): ConferenceListItem = ConferenceListItem(

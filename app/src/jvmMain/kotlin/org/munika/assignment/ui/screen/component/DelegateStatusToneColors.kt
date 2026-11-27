@@ -3,26 +3,27 @@ package org.munika.assignment.ui.screen.component
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import org.munika.assignment.ui.theme.MunAssignColors
 import org.munika.assignment.ui.viewmodel.DelegateStatusTone
 
 @Composable
 internal fun DelegateStatusTone.containerColor(): Color =
     when (this) {
-        DelegateStatusTone.Green -> Color(0xFFDFF5DF)
+        DelegateStatusTone.Green -> MunAssignColors.SuccessContainer
         DelegateStatusTone.Red -> MaterialTheme.colorScheme.errorContainer
         DelegateStatusTone.Blue -> MaterialTheme.colorScheme.primaryContainer
-        DelegateStatusTone.Yellow -> Color(0xFFFFE2A8)
-        DelegateStatusTone.Notice -> Color(0xFFD8F0F5)
+        DelegateStatusTone.Yellow -> MunAssignColors.CautionContainer
+        DelegateStatusTone.Notice -> MunAssignColors.NoticeContainer
         DelegateStatusTone.Neutral -> MaterialTheme.colorScheme.surfaceVariant
     }
 
 @Composable
 internal fun DelegateStatusTone.contentColor(): Color =
     when (this) {
-        DelegateStatusTone.Green -> Color(0xFF163F1A)
+        DelegateStatusTone.Green -> MunAssignColors.SuccessContent
         DelegateStatusTone.Red -> MaterialTheme.colorScheme.onErrorContainer
         DelegateStatusTone.Blue -> MaterialTheme.colorScheme.onPrimaryContainer
-        DelegateStatusTone.Yellow -> Color(0xFF4A2B00)
-        DelegateStatusTone.Notice -> Color(0xFF0B4F66)
+        DelegateStatusTone.Yellow -> MunAssignColors.CautionContent
+        DelegateStatusTone.Notice -> MunAssignColors.NoticeContent
         DelegateStatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
     }

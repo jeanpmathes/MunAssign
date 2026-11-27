@@ -2,8 +2,10 @@ package org.munika.assignment.data.db
 
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
@@ -15,10 +17,12 @@ import org.munika.assignment.domain.model.CommitteeId
 import org.munika.assignment.domain.model.CommitteeMode
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.ConferenceId
+import org.munika.assignment.domain.model.ConferenceSummary
 import org.munika.assignment.domain.model.DelegateCommentId
 import org.munika.assignment.domain.model.DelegateId
 import org.munika.assignment.domain.model.DelegationId
 import org.munika.assignment.domain.model.MymunUpdateFilenameCandidate
+import org.munika.assignment.domain.model.MymunUpdateFilenameSignature
 import org.munika.assignment.domain.model.MymunUpdateFilenameSignatureId
 import org.munika.assignment.domain.model.PaymentTier
 import org.munika.assignment.domain.model.PositionId
@@ -27,6 +31,7 @@ import org.munika.assignment.domain.model.QuestionId
 import org.munika.assignment.domain.model.ReservationId
 import org.munika.assignment.domain.model.SlotId
 import org.munika.assignment.domain.repository.ConferenceRepository
+import org.munika.assignment.domain.repository.ConferenceTransferResult
 import org.munika.assignment.domain.repository.PreferenceCompletionSelection
 import org.munika.assignment.domain.repository.PreferenceCorrectionSelection
 import org.munika.assignment.domain.repository.UpdateResult
@@ -49,10 +54,12 @@ class ConferenceStorageCoordinator(
     private val initializationMutex = Mutex()
     private var initialized = false
     private var catalog = ConferenceCatalog()
+    private var pendingLocalCatalogRefresh = false
 
     /** Returns ordered source entries, refreshing synchronized availability without removing links. */
     override suspend fun listCatalogEntries(): List<ConferenceCatalogEntry> {
         ensureInitialized()
+        if (pendingLocalCatalogRefresh) refreshLocalCatalogAfterImport()
         refreshSynchronizedAvailability()
         return catalog.entries.sortedBy { it.displayOrder }
     }
@@ -99,6 +106,9 @@ class ConferenceStorageCoordinator(
                 pendingMove = PendingConferenceMove(conferenceId.value, destination, metadata.fileId),
             ).also(catalogStore::save)
             recoverPendingMove()
+            require(requireEntry(conferenceId).storageKind == ConferenceStorageKind.Synchronized) {
+                "The synchronized destination is unavailable. The local conference was retained."
+            }
             return requireNotNull(getConference(conferenceId))
         } catch (exception: Exception) {
             Files.deleteIfExists(temporaryPath)
@@ -127,8 +137,11 @@ class ConferenceStorageCoordinator(
         ensureInitialized()
         val current = requireEntry(conferenceId)
         require(current.storageKind == ConferenceStorageKind.Synchronized) { "Only synchronized conferences can be located." }
-        val prepared = prepareSynchronizedFile(path.toAbsolutePath().normalize(), requireNotNull(current.fileId))
-        require(prepared.conferenceId == conferenceId.value) { "The selected file contains a different conference." }
+        val prepared = prepareSynchronizedFile(
+            path.toAbsolutePath().normalize(),
+            expectedFileId = requireNotNull(current.fileId),
+            expectedConferenceId = conferenceId.value,
+        )
         val conference = requireNotNull(repositoryAt(prepared.path).getConference(conferenceId))
         replaceEntry(
             current.copy(
@@ -150,12 +163,16 @@ class ConferenceStorageCoordinator(
             .also(catalogStore::save)
     }
 
-    /** Deletes the shared file and then removes its catalog link; failures retain the link. */
+    /** Deletes the verified shared file and removes its catalog link only after deletion succeeds. */
     override suspend fun deleteSynchronizedConferenceFile(conferenceId: ConferenceId) {
         ensureInitialized()
         val entry = requireEntry(conferenceId)
         require(entry.storageKind == ConferenceStorageKind.Synchronized) { "Only synchronized conference files can be deleted." }
-        Files.delete(requireNotNull(entry.path))
+        val path = requireNotNull(entry.path)
+        if (Files.notExists(path)) throw NoSuchFileException(path.toString())
+        inspector.inspect(path).requireSynchronizedIdentity(requireNotNull(entry.fileId), entry.conferenceId)
+        Files.delete(path)
+        synchronizedRepositories.remove(path)
         unlinkSynchronizedConference(conferenceId)
     }
 
@@ -165,16 +182,40 @@ class ConferenceStorageCoordinator(
     /** Exports either storage kind as a detached normal transfer. */
     override suspend fun exportConference(conferenceId: ConferenceId, destinationPath: Path) {
         ensureInitialized()
-        transferService.exportConference(databasePathFor(requireEntry(conferenceId)), conferenceId.value, destinationPath)
+        val entry = requireEntry(conferenceId)
+        val managedPaths = listOfNotNull(localDatabasePath, catalog.pendingMove?.synchronizedPath) +
+            catalog.entries.mapNotNull { it.path }
+        require(managedPaths.none { sameFileLocation(it, destinationPath) }) {
+            "Choose a different destination. Export cannot overwrite a managed conference file."
+        }
+        transferService.exportConference(
+            sourceDatabasePath = authoritativeDatabasePath(entry),
+            conferenceId = conferenceId.value,
+            destinationPath = destinationPath,
+            expectedSynchronizedFileId = entry.fileId,
+        )
     }
 
     /** Imports a detached conference into local storage and appends it to the catalog. */
-    override suspend fun importConferenceAsNew(sourcePath: Path, allowSynchronizedSource: Boolean): Conference {
+    override suspend fun importConferenceAsNew(
+        sourcePath: Path,
+        allowSynchronizedSource: Boolean,
+    ): ConferenceTransferResult {
         ensureInitialized()
-        val importedId = transferService.importConferenceAsNew(localDatabasePath, sourcePath, allowSynchronizedSource)
-        val imported = requireNotNull(localRepository.getConference(ConferenceId(importedId)))
-        appendLocalEntry(imported)
-        return imported
+        val id = ConferenceId(transferService.importConferenceAsNew(localDatabasePath, sourcePath, allowSynchronizedSource))
+        pendingLocalCatalogRefresh = true
+        return ConferenceTransferResult(id, refreshLocalCatalogAfterImport())
+    }
+
+    private suspend fun refreshLocalCatalogAfterImport(): String? = try {
+        catalog = catalogWithLocalEntries()
+        catalogStore.save(catalog)
+        pendingLocalCatalogRefresh = false
+        null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        failure.message ?: "Could not update the local conference catalog."
     }
 
     /** Replaces local or synchronized contents while preserving the target identity and file marker. */
@@ -182,36 +223,40 @@ class ConferenceStorageCoordinator(
         conferenceId: ConferenceId,
         sourcePath: Path,
         allowSynchronizedSource: Boolean,
-    ): Conference {
+    ): ConferenceTransferResult {
         ensureInitialized()
         val entry = requireEntry(conferenceId)
-        if (entry.storageKind == ConferenceStorageKind.Synchronized) {
-            prepareSynchronizedFile(requireNotNull(entry.path), requireNotNull(entry.fileId))
-        }
         transferService.replaceConference(
-            targetDatabasePath = databasePathFor(entry),
+            targetDatabasePath = authoritativeDatabasePath(entry),
             targetConferenceId = conferenceId.value,
             sourcePath = sourcePath,
             allowSynchronizedSource = allowSynchronizedSource,
+            expectedSynchronizedFileId = entry.fileId,
         )
-        val replaced = requireNotNull(repositoryFor(entry).getConference(conferenceId))
-        replaceEntry(entry.copy(cachedName = replaced.name, availability = ConferenceAvailability.Available))
-        return replaced
+        return ConferenceTransferResult(conferenceId)
     }
 
     override fun inspectFile(path: Path): MunAssignFileInspection = inspector.inspect(path)
 
-    override suspend fun listConferences(): List<Conference> {
+    override suspend fun listConferences(): List<ConferenceSummary> {
         ensureInitialized()
+        if (pendingLocalCatalogRefresh) refreshLocalCatalogAfterImport()
         val localById = localRepository.listConferences().associateBy { it.id.value }
         return catalog.entries.sortedBy { it.displayOrder }.mapNotNull { entry ->
-            when (entry.storageKind) {
+            val summary = when (entry.storageKind) {
                 ConferenceStorageKind.Local -> localById[entry.conferenceId]
                 ConferenceStorageKind.Synchronized -> runCatching {
                     repositoryFor(entry).listConferences().singleOrNull()
                 }.getOrNull()
             }
+            summary?.copy(displayOrder = entry.displayOrder)
         }
+    }
+
+    override suspend fun listMymunUpdateFilenameSignatures(
+        conferenceId: ConferenceId,
+    ): List<MymunUpdateFilenameSignature> = routed(conferenceId) {
+        listMymunUpdateFilenameSignatures(conferenceId)
     }
 
     override suspend fun createConference(name: String): Conference {
@@ -514,12 +559,13 @@ class ConferenceStorageCoordinator(
             if (initialized) return
             catalog = catalogStore.load()
             recoverPendingMove()
-            reconcileLocalEntries()
+            val reconciled = catalogWithLocalEntries()
+            if (reconciled != catalog) catalog = reconciled.also(catalogStore::save)
             initialized = true
         }
     }
 
-    private suspend fun reconcileLocalEntries() {
+    private suspend fun catalogWithLocalEntries(): ConferenceCatalog {
         val localConferences = localRepository.listConferences()
         val localIds = localConferences.map { it.id.value }.toSet()
         val retained = catalog.entries.filterNot {
@@ -534,22 +580,19 @@ class ConferenceStorageCoordinator(
                 )
             }
         }
-        val reconciled = catalog.copy(entries = normalizedEntries(retained))
-        if (reconciled != catalog) {
-            catalog = reconciled.also(catalogStore::save)
-        }
+        return catalog.copy(entries = normalizedEntries(retained))
     }
 
     private suspend fun recoverPendingMove() {
         val pending = catalog.pendingMove ?: return
         val inspection = inspector.inspect(pending.synchronizedPath)
+        val current = catalog.entries.firstOrNull { it.conferenceId == pending.conferenceId }
+        val conferenceId = ConferenceId(pending.conferenceId)
         if (
             inspection is MunAssignFileInspection.Valid &&
-            inspection.metadata.kind == MunAssignFileKind.SynchronizedConference &&
-            inspection.metadata.fileId == pending.fileId &&
-            inspection.conferenceId == pending.conferenceId
+            inspection.matchesSynchronizedIdentity(pending.fileId, pending.conferenceId) &&
+            inspection.schemaVersion <= DatabaseFactory.CURRENT_SCHEMA_VERSION
         ) {
-            val current = catalog.entries.firstOrNull { it.conferenceId == pending.conferenceId }
             val replacement = ConferenceCatalogEntry.synchronized(
                 conferenceId = pending.conferenceId,
                 cachedName = inspection.conferenceName ?: current?.cachedName ?: "Synchronized conference",
@@ -560,8 +603,20 @@ class ConferenceStorageCoordinator(
             )
             val entries = catalog.entries.filterNot { it.conferenceId == pending.conferenceId } + replacement
             catalog = catalog.copy(entries = normalizedEntries(entries), pendingMove = pending).also(catalogStore::save)
-            if (localRepository.getConference(ConferenceId(pending.conferenceId)) != null) {
-                localRepository.deleteConference(ConferenceId(pending.conferenceId))
+            if (localRepository.getConference(conferenceId) != null) {
+                localRepository.deleteConference(conferenceId)
+            }
+        } else if (Files.notExists(pending.synchronizedPath)) {
+            val local = localRepository.getConference(conferenceId)
+            if (local != null) {
+                val replacement = ConferenceCatalogEntry.local(
+                    pending.conferenceId,
+                    local.name,
+                    current?.displayOrder ?: catalog.entries.size,
+                )
+                val entries = catalog.entries.filterNot { it.conferenceId == pending.conferenceId } + replacement
+                catalog = catalog.copy(entries = normalizedEntries(entries), pendingMove = null).also(catalogStore::save)
+                return
             }
         }
         catalog = catalog.copy(pendingMove = null).also(catalogStore::save)
@@ -580,11 +635,10 @@ class ConferenceStorageCoordinator(
                 )
                 is MunAssignFileInspection.LegacyTransfer -> entry.copy(availability = ConferenceAvailability.Invalid)
                 is MunAssignFileInspection.Valid -> when {
+                    !inspection.matchesSynchronizedIdentity(requireNotNull(entry.fileId), entry.conferenceId) ->
+                        entry.copy(availability = ConferenceAvailability.Invalid)
                     inspection.schemaVersion > DatabaseFactory.CURRENT_SCHEMA_VERSION ->
                         entry.copy(availability = ConferenceAvailability.NewerVersion)
-                    inspection.metadata.kind != MunAssignFileKind.SynchronizedConference ||
-                        inspection.metadata.fileId != entry.fileId || inspection.conferenceId != entry.conferenceId ->
-                        entry.copy(availability = ConferenceAvailability.Invalid)
                     else -> entry.copy(availability = ConferenceAvailability.Available)
                 }
             }
@@ -594,59 +648,49 @@ class ConferenceStorageCoordinator(
         }
     }
 
-    private suspend fun prepareSynchronizedFile(path: Path, expectedFileId: String?): PreparedSynchronizedFile {
-        val initial = inspector.inspect(path)
-        val valid = initial as? MunAssignFileInspection.Valid ?: throw IllegalArgumentException(
-            when (initial) {
-                is MunAssignFileInspection.Invalid -> initial.message
-                is MunAssignFileInspection.LegacyTransfer -> "The selected file is a normal legacy transfer, not a synchronized conference."
-                else -> "The selected file is not a synchronized conference."
-            },
-        )
-        require(valid.metadata.kind == MunAssignFileKind.SynchronizedConference) {
-            "The selected file is not a synchronized conference. Import it instead."
-        }
-        require(valid.conferenceCount == 1 && valid.conferenceId != null && valid.conferenceName != null) {
-            "Synchronized conference files must contain exactly one conference."
-        }
-        require(expectedFileId == null || valid.metadata.fileId == expectedFileId) {
-            "The selected file is a different synchronized conference."
-        }
+    private fun prepareSynchronizedFile(
+        path: Path,
+        expectedFileId: String?,
+        expectedConferenceId: String? = null,
+    ): PreparedSynchronizedFile {
+        val valid = inspector.inspect(path).requireSynchronizedIdentity(expectedFileId, expectedConferenceId)
         require(valid.schemaVersion <= DatabaseFactory.CURRENT_SCHEMA_VERSION) {
             "This synchronized conference was created by a newer MunAssign version."
         }
+        val conferenceId = requireNotNull(valid.conferenceId)
         if (valid.schemaVersion < DatabaseFactory.CURRENT_SCHEMA_VERSION) {
             Files.createDirectories(migrationBackupDirectory)
             val backup = migrationBackupDirectory.resolve(
                 "${valid.metadata.fileId}-${System.currentTimeMillis()}.sync.munassign",
             )
-            Files.copy(path, backup, StandardCopyOption.COPY_ATTRIBUTES)
+            copySqliteSnapshot(path, backup)
             TransactionManager.closeAndUnregister(DatabaseFactory.connect(path))
+            val migrated = inspector.inspect(path).requireSynchronizedIdentity(valid.metadata.fileId, conferenceId)
+            check(migrated.schemaVersion == DatabaseFactory.CURRENT_SCHEMA_VERSION) {
+                "The synchronized conference could not be read after migration."
+            }
         }
-        val migrated = inspector.inspect(path) as? MunAssignFileInspection.Valid
-            ?: error("The synchronized conference could not be read after migration.")
-        return PreparedSynchronizedFile(
-            path = path,
-            metadata = migrated.metadata,
-            conferenceId = requireNotNull(migrated.conferenceId),
-        )
+        return PreparedSynchronizedFile(path, valid.metadata, conferenceId)
     }
 
     private suspend fun repositoryFor(entry: ConferenceCatalogEntry): ConferenceRepositoryImpl =
         when (entry.storageKind) {
             ConferenceStorageKind.Local -> localRepository
-            ConferenceStorageKind.Synchronized -> {
-                val prepared = prepareSynchronizedFile(requireNotNull(entry.path), requireNotNull(entry.fileId))
-                require(prepared.conferenceId == entry.conferenceId) { "The synchronized file identity no longer matches its link." }
-                repositoryAt(prepared.path)
-            }
+            ConferenceStorageKind.Synchronized -> repositoryAt(authoritativeDatabasePath(entry))
         }
 
     private fun repositoryAt(path: Path): ConferenceRepositoryImpl =
         synchronizedRepositories.getOrPut(path.toAbsolutePath().normalize()) { ConferenceRepositoryImpl(path) }
 
-    private fun databasePathFor(entry: ConferenceCatalogEntry): Path =
-        if (entry.storageKind == ConferenceStorageKind.Local) localDatabasePath else requireNotNull(entry.path)
+    private fun authoritativeDatabasePath(entry: ConferenceCatalogEntry): Path =
+        when (entry.storageKind) {
+            ConferenceStorageKind.Local -> localDatabasePath
+            ConferenceStorageKind.Synchronized -> prepareSynchronizedFile(
+                requireNotNull(entry.path),
+                expectedFileId = requireNotNull(entry.fileId),
+                expectedConferenceId = entry.conferenceId,
+            ).path
+        }
 
     private fun requireEntry(conferenceId: ConferenceId): ConferenceCatalogEntry =
         requireNotNull(catalog.entries.firstOrNull { it.conferenceId == conferenceId.value }) {

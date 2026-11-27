@@ -16,15 +16,117 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.munika.assignment.data.db.repository.ConferenceRepositoryImpl
 import org.munika.assignment.data.db.tables.AnswerIssueResolutionTable
+import org.munika.assignment.data.excel.MymunCountryPositionRow
+import org.munika.assignment.data.excel.MymunDelegateRow
+import org.munika.assignment.data.excel.MymunWorkbookSnapshot
 import org.munika.assignment.data.excel.MymunWorkbookUpdater
 import org.munika.assignment.domain.model.AnswerIssueSeverity
 import org.munika.assignment.domain.model.ConferenceId
 import org.munika.assignment.domain.model.MymunUpdateFilenameCandidate
 import org.munika.assignment.domain.model.PaymentTier
+import org.munika.assignment.domain.model.PaymentTierMismatchIssueKey
 import org.munika.assignment.domain.model.PreferenceSource
 import org.munika.assignment.domain.repository.PreferenceCompletionSelection
 
 class ConferenceTransferServiceTest {
+    @Test
+    fun `detached import includes committed data still in the synchronized file WAL`() = runBlocking {
+        val sourcePath = tempDatabase("munassign-import-wal-source")
+        val conference = ConferenceRepositoryImpl(sourcePath).createConference("Before update")
+        val synchronizedPath = Files.createTempDirectory("munassign-import-wal-transfer").resolve("source.sync.munassign")
+        ConferenceTransferService(sourcePath).exportConference(conference.id.value, synchronizedPath)
+        MunAssignFileMetadataStore(synchronizedPath).setKind(MunAssignFileKind.SynchronizedConference)
+        val targetPath = tempDatabase("munassign-import-wal-target")
+        val target = ConferenceRepositoryImpl(targetPath)
+        target.listConferences()
+
+        DriverManager.getConnection("jdbc:sqlite:${synchronizedPath.toAbsolutePath()}").use { source ->
+            source.createStatement().use { statement ->
+                statement.execute("PRAGMA journal_mode = WAL")
+                statement.executeUpdate("UPDATE conferences SET name = 'Committed WAL state'")
+            }
+
+            val importedId = ConferenceTransferService(targetPath).importConferenceAsNew(
+                targetPath,
+                synchronizedPath,
+                allowSynchronizedSource = true,
+            )
+
+            assertEquals("Committed WAL state", target.getConference(ConferenceId(importedId))?.name)
+        }
+    }
+
+    @Test
+    fun `import and replacement retain payment acknowledgements under the remapped committee key`() = runBlocking {
+        val sourcePath = tempDatabase("munassign-payment-resolution-source")
+        val source = ConferenceRepositoryImpl(DatabaseFactory.connect(sourcePath))
+        val conference = source.createConference("Source")
+        val delegateRow = MymunDelegateRow(
+            rowNumber = 2,
+            firstName = "Ada",
+            lastName = "Lovelace",
+            email = "ada@example.test",
+            normalizedEmail = "ada@example.test",
+            applicationStatus = "accepted",
+            submittedAt = null,
+            createdAt = null,
+            feePaid = true,
+            country = null,
+            city = null,
+            streetAddress = null,
+            zipCode = null,
+            diet = null,
+            phone = null,
+            nationality = null,
+            dateOfBirth = null,
+            delegationName = null,
+            isHeadDelegate = false,
+            mymunAssignedPositionName = null,
+            mymunAssignedCommitteeName = null,
+        )
+        val update = source.applyMymunUpdateSnapshot(
+            conference.id.value,
+            MymunWorkbookSnapshot(
+                workbookName = "Source.xlsx",
+                delegates = listOf(delegateRow),
+                countryPositions = listOf(MymunCountryPositionRow(2, "Council", "France", null, null)),
+                delegations = emptyList(),
+                questionColumns = emptyList(),
+                questionAnswers = emptyList(),
+                preferenceCandidates = emptyList(),
+                confirmedAssignmentCandidates = emptyList(),
+                issues = emptyList(),
+            ),
+        )
+        assertTrue(update.success)
+        val loaded = requireNotNull(source.getConference(conference.id))
+        val delegateId = loaded.delegates.single().id
+        val originalCommittee = loaded.committees.single().id
+        source.setDelegatePaymentTier(conference.id, delegateId, PaymentTier.Reduced)
+        val assigned = source.assignDelegateToSlot(conference.id, loaded.slots.single().id, delegateId, false)
+        val key = assigned.delegates.single().openPaymentTierIssues().single().key
+        source.resolveAnswerIssue(conference.id, delegateId, questionId = null, issueKey = key, justification = "Agreed")
+        val transferPath = sourcePath.resolveSibling("payment-resolution.munassign")
+        ConferenceTransferService(sourcePath).exportConference(conference.id.value, transferPath)
+
+        val targetPath = tempDatabase("munassign-payment-resolution-target")
+        val target = ConferenceRepositoryImpl(DatabaseFactory.connect(targetPath))
+        val transfer = ConferenceTransferService(targetPath)
+        val importedId = transfer.importConferenceAsNew(transferPath)
+        val replacedId = transfer.replaceConference(target.createConference("Local").id.value, transferPath)
+
+        for (conferenceId in listOf(importedId, replacedId)) {
+            val transferred = requireNotNull(target.getConference(ConferenceId(conferenceId)))
+            val committee = transferred.committees.single().id
+            val delegate = transferred.delegates.single()
+            assertNotEquals(originalCommittee, committee)
+            assertTrue(delegate.openPaymentTierIssues().isEmpty())
+            val resolution = delegate.resolvedPaymentTierIssues().single().resolution
+            assertEquals(PaymentTierMismatchIssueKey.reducedIntoFull(committee), resolution.issueKey)
+            assertEquals("Agreed", resolution.justification)
+        }
+    }
+
     @Test
     fun `exported conference imports into fresh database with remapped ids and owned data`() = runBlocking {
         val sourcePath = tempDatabase("munassign-transfer-source")

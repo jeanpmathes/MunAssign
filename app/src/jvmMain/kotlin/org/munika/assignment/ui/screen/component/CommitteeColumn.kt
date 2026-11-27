@@ -56,6 +56,7 @@ import org.munika.assignment.domain.model.CommitteeMode
 import org.munika.assignment.domain.model.PaymentTier
 import org.munika.assignment.ui.viewmodel.CommitteeBoardUiState
 import org.munika.assignment.ui.viewmodel.SlotBoardStatus
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun CommitteeColumn(
@@ -149,15 +150,14 @@ private fun CommitteeHeader(
     onDecrease: () -> Unit,
     onOpenReservationManager: () -> Unit,
 ) {
-    val highSchoolColor = Color(0xFF8E24AA)
     val headerBrush = when (committee.mode) {
-        CommitteeMode.HighSchool -> Brush.linearGradient(listOf(highSchoolColor.copy(alpha = 0.14f), highSchoolColor.copy(alpha = 0.08f)))
+        CommitteeMode.HighSchool -> Brush.linearGradient(listOf(MunAssignColors.HighSchool.copy(alpha = 0.14f), MunAssignColors.HighSchool.copy(alpha = 0.08f)))
         CommitteeMode.Mapped -> Brush.linearGradient(
             colorStops = arrayOf(
                 0.00f to MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.46f),
                 0.50f to MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.46f),
-                0.50f to highSchoolColor.copy(alpha = 0.13f),
-                1.00f to highSchoolColor.copy(alpha = 0.13f),
+                0.50f to MunAssignColors.HighSchool.copy(alpha = 0.13f),
+                1.00f to MunAssignColors.HighSchool.copy(alpha = 0.13f),
             ),
             start = Offset.Zero,
             end = Offset(44f, 44f),
@@ -202,7 +202,7 @@ private fun CommitteeHeader(
                     Icon(
                         Icons.Filled.Percent,
                         contentDescription = "Reduced-tier committee",
-                        tint = Color(0xFFB26A00),
+                        tint = MunAssignColors.CautionAccent,
                         modifier = Modifier.size(20.dp),
                     )
                 }

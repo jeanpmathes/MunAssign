@@ -68,6 +68,7 @@ import org.munika.assignment.ui.viewmodel.DelegateListPaymentTier
 import org.munika.assignment.ui.viewmodel.DelegateListSort
 import org.munika.assignment.ui.viewmodel.DelegateListUiState
 import org.munika.assignment.ui.viewmodel.DelegateStatusTone
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun DelegateListPanel(
@@ -363,7 +364,7 @@ private fun DelegateRow(
                     Icon(
                         Icons.Filled.School,
                         contentDescription = "High-school delegate",
-                        tint = Color(0xFF8E24AA),
+                        tint = MunAssignColors.HighSchool,
                         modifier = Modifier.size(16.dp),
                     )
                 }

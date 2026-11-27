@@ -1,6 +1,7 @@
 package org.munika.assignment.data.db
 
 import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,6 +15,31 @@ import org.munika.assignment.data.db.repository.ConferenceRepositoryImpl
 import org.munika.assignment.domain.model.ConferenceId
 
 class ConferenceStorageCoordinatorTest {
+    @Test
+    fun `catalog save failure after import reports committed data and retries catalog publication`() = runBlocking {
+        val root = Files.createTempDirectory("munassign-catalog-import-recovery")
+        val databasePath = root.resolve("data.db")
+        val catalogPath = root.resolve("catalog.properties")
+        val target = ConferenceStorageCoordinator(databasePath, ConferenceCatalogStore(catalogPath), root.resolve("backups"))
+        val source = coordinator(root.resolve("source"))
+        val conference = source.createConference("Imported work")
+        val transferPath = root.resolve("conference.munassign")
+        source.exportConference(conference.id, transferPath)
+        target.listCatalogEntries()
+        Files.deleteIfExists(catalogPath)
+        Files.createDirectory(catalogPath)
+
+        val imported = target.importConferenceAsNew(transferPath, allowSynchronizedSource = false)
+
+        assertNotNull(imported.catalogWarning)
+        assertEquals(listOf(imported.id), ConferenceRepositoryImpl(databasePath).listConferences().map { it.id })
+        assertEquals("Imported work", target.getConference(imported.id)?.name)
+        assertEquals(listOf(imported.id.value), target.listCatalogEntries().map { it.conferenceId })
+        Files.delete(catalogPath)
+        assertEquals(listOf(imported.id.value), target.listCatalogEntries().map { it.conferenceId })
+        assertEquals(listOf(imported.id.value), ConferenceCatalogStore(catalogPath).load().entries.map { it.conferenceId })
+    }
+
     @Test
     fun `synchronized conference is authoritative and can be connected from another catalog`() = runBlocking {
         val root = Files.createTempDirectory("munassign-coordinator-shared")
@@ -76,6 +102,39 @@ class ConferenceStorageCoordinatorTest {
     }
 
     @Test
+    fun `startup restores local authority if a promoted move loses its destination before local deletion`() = runBlocking {
+        val root = Files.createTempDirectory("munassign-coordinator-rollback-move")
+        val localPath = root.resolve("data.db")
+        val localRepository = ConferenceRepositoryImpl(localPath)
+        val original = localRepository.createConference("Original")
+        val other = localRepository.createConference("Other")
+        val destination = root.resolve("Lost.sync.munassign")
+        val fileId = "lost-file-id"
+        val catalogStore = ConferenceCatalogStore(root.resolve("conference-catalog.properties"))
+        catalogStore.save(
+            ConferenceCatalog(
+                entries = listOf(
+                    ConferenceCatalogEntry.local(other.id.value, other.name, 0),
+                    ConferenceCatalogEntry.synchronized(original.id.value, "Old name", 1, fileId, destination),
+                ),
+                pendingMove = PendingConferenceMove(original.id.value, destination, fileId),
+            ),
+        )
+
+        val recovered = coordinator(root, localPath)
+
+        assertEquals(
+            listOf(
+                ConferenceCatalogEntry.local(other.id.value, other.name, 0),
+                ConferenceCatalogEntry.local(original.id.value, original.name, 1),
+            ),
+            recovered.listCatalogEntries(),
+        )
+        assertEquals(original.id, recovered.getConference(original.id)?.id)
+        assertNull(catalogStore.load().pendingMove)
+    }
+
+    @Test
     fun `missing synchronized file remains listed and failed delete retains link`() = runBlocking {
         val root = Files.createTempDirectory("munassign-coordinator-missing")
         val coordinator = coordinator(root)
@@ -91,6 +150,74 @@ class ConferenceStorageCoordinatorTest {
             coordinator.deleteSynchronizedConferenceFile(created.id)
         }
         assertEquals(created.id.value, coordinator.listCatalogEntries().single().conferenceId)
+    }
+
+    @Test
+    fun `shared file deletion checks the current file identity and keeps an invalid link`() = runBlocking {
+        val root = Files.createTempDirectory("munassign-coordinator-delete-identity")
+        val owner = coordinator(root.resolve("owner"))
+        val otherOwner = coordinator(root.resolve("other"))
+        val linkedPath = root.resolve("Conference.sync.munassign")
+        val savedPath = root.resolve("Original.sync.munassign")
+        val original = owner.createSynchronizedConference("Original", linkedPath)
+        Files.move(linkedPath, savedPath)
+        val replacement = otherOwner.createSynchronizedConference("Replacement", linkedPath)
+
+        assertFailsWith<IllegalArgumentException> { owner.deleteSynchronizedConferenceFile(original.id) }
+        assertEquals(ConferenceAvailability.Invalid, owner.listCatalogEntries().single().availability)
+        val intact = assertIs<MunAssignFileInspection.Valid>(MunAssignFileInspector().inspect(linkedPath))
+        assertEquals(replacement.id.value, intact.conferenceId)
+
+        Files.delete(linkedPath)
+        Files.move(savedPath, linkedPath)
+        owner.deleteSynchronizedConferenceFile(original.id)
+
+        assertTrue(Files.notExists(linkedPath))
+        assertTrue(owner.listCatalogEntries().isEmpty())
+    }
+
+    @Test
+    fun `export rejects catalog paths their aliases and unlinked synchronized files`() = runBlocking {
+        val root = Files.createTempDirectory("munassign-coordinator-export-destinations")
+        val localPath = root.resolve("data.db")
+        val owner = coordinator(root, localPath)
+        val source = owner.createConference("Local")
+        val linkedPath = root.resolve("Linked.sync.munassign")
+        owner.createSynchronizedConference("Linked", linkedPath)
+        val alias = Files.createLink(root.resolve("Alias.munassign"), linkedPath)
+        val independent = coordinator(root.resolve("independent"))
+        val otherPath = root.resolve("Unlinked.sync.munassign")
+        independent.createSynchronizedConference("Unlinked", otherPath)
+
+        for (path in listOf(localPath, linkedPath, alias, otherPath)) {
+            assertFailsWith<IllegalArgumentException> { owner.exportConference(source.id, path) }
+        }
+        assertTrue(Files.isSameFile(linkedPath, alias))
+        val unlinked = assertIs<MunAssignFileInspection.Valid>(MunAssignFileInspector().inspect(otherPath))
+        assertEquals(MunAssignFileKind.SynchronizedConference, unlinked.metadata.kind)
+
+        Files.delete(linkedPath)
+        assertFailsWith<IllegalArgumentException> { owner.exportConference(source.id, linkedPath) }
+        assertTrue(Files.notExists(linkedPath))
+    }
+
+    @Test
+    fun `export rejects a linked source that now carries another file identity`() = runBlocking {
+        val root = Files.createTempDirectory("munassign-coordinator-export-source")
+        val owner = coordinator(root)
+        val linkedPath = root.resolve("Linked.sync.munassign")
+        val conference = owner.createSynchronizedConference("Linked", linkedPath)
+        DriverManager.getConnection("jdbc:sqlite:${linkedPath.toAbsolutePath()}").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeUpdate("UPDATE munassign_file_metadata SET file_id = 'different-file-id'")
+            }
+        }
+        val destination = root.resolve("Detached.munassign")
+
+        assertFailsWith<IllegalArgumentException> { owner.exportConference(conference.id, destination) }
+
+        assertTrue(Files.notExists(destination))
+        assertEquals(ConferenceAvailability.Invalid, owner.listCatalogEntries().single().availability)
     }
 
     @Test
@@ -172,7 +299,7 @@ class ConferenceStorageCoordinatorTest {
         val replaced = owner.replaceConference(target.id, transferPath, allowSynchronizedSource = false)
 
         assertEquals(target.id, replaced.id)
-        assertEquals("Target", replaced.name)
+        assertEquals("Target", owner.getConference(replaced.id)?.name)
         val metadataAfterReplace = assertIs<MunAssignFileInspection.Valid>(MunAssignFileInspector().inspect(targetPath)).metadata
         assertEquals(targetMetadata, metadataAfterReplace)
 
@@ -188,7 +315,7 @@ class ConferenceStorageCoordinatorTest {
         assertTrue(consumer.listCatalogEntries().isEmpty())
     }
 
-    private fun coordinator(root: java.nio.file.Path, localPath: java.nio.file.Path = root.resolve("data.db")): ConferenceStorageCoordinator {
+    private fun coordinator(root: Path, localPath: Path = root.resolve("data.db")): ConferenceStorageCoordinator {
         Files.createDirectories(root)
         return ConferenceStorageCoordinator(
             localDatabasePath = localPath,

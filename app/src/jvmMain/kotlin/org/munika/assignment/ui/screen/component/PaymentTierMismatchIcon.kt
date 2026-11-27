@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import org.munika.assignment.ui.viewmodel.PaymentTierMismatchDirection
 import org.munika.assignment.ui.viewmodel.PaymentTierMismatchUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun PaymentTierMismatchIcon(
@@ -24,7 +25,7 @@ fun PaymentTierMismatchIcon(
         "Full-tier delegate in a Reduced-tier committee."
     }
     val tooltip = if (mismatch.acknowledged) "$baseTooltip Acknowledged in the issue manager." else baseTooltip
-    val color = if (reducedIntoFull) ReducedIntoFullColor else FullIntoReducedColor
+    val color = if (reducedIntoFull) MunAssignColors.PaymentTierWarning else MunAssignColors.CautionAccent
     BoardTooltip(tooltip) {
         Icon(
             imageVector = if (reducedIntoFull) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
@@ -34,6 +35,3 @@ fun PaymentTierMismatchIcon(
         )
     }
 }
-
-private val ReducedIntoFullColor = Color(0xFFB3261E)
-private val FullIntoReducedColor = Color(0xFFB26A00)

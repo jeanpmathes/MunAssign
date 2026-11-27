@@ -59,6 +59,7 @@ import org.munika.assignment.ui.screen.dialog.PositionVersusDialog
 import org.munika.assignment.ui.viewmodel.InterestedDelegateUiState
 import org.munika.assignment.ui.viewmodel.PositionBoardUiState
 import org.munika.assignment.ui.viewmodel.SlotBoardUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -310,8 +311,8 @@ private fun InterestedDelegateBadge(
     onToggle: () -> Unit,
 ) {
     val enabled = count > 0
-    val containerColor = if (enabled) InterestBadgeContainerColor else MaterialTheme.colorScheme.surfaceVariant
-    val contentColor = if (enabled) InterestBadgeContentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+    val containerColor = if (enabled) MunAssignColors.InterestContainer else MaterialTheme.colorScheme.surfaceVariant
+    val contentColor = if (enabled) MunAssignColors.InterestContent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
     val delegateLabel = if (count == 1) "delegate" else "delegates"
     val tooltip = when {
         count == 0 -> "No other delegates ranked this position."
@@ -374,7 +375,7 @@ private fun MappedCommitteeSelector(
                             Icon(
                                 Icons.Filled.School,
                                 contentDescription = "High-school committee",
-                                tint = HighSchoolColor,
+                                tint = MunAssignColors.HighSchool,
                             )
                         }
                         if (mappedCommittee != null) {
@@ -395,7 +396,7 @@ private fun MappedCommitteeSelector(
                                 Icon(
                                     Icons.Filled.Warning,
                                     contentDescription = "Linked committee missing",
-                                    tint = MissingMappingColor,
+                                    tint = MunAssignColors.NeedsReview,
                                 )
                             }
                         }
@@ -419,7 +420,7 @@ private fun MappedCommitteeSelector(
                                 Icon(
                                     Icons.Filled.School,
                                     contentDescription = "High-school committee",
-                                    tint = HighSchoolColor,
+                                    tint = MunAssignColors.HighSchool,
                                 )
                             }
                         } else {
@@ -440,8 +441,8 @@ private fun MappedCommitteeSelector(
 private fun PositionBoardUiState.highSchoolPositionTone(): PositionModeTone? =
     if (effectiveMode == CommitteeMode.HighSchool) {
         PositionModeTone(
-            containerColor = HighSchoolColor.copy(alpha = 0.07f),
-            borderColor = HighSchoolColor.copy(alpha = 0.50f),
+            containerColor = MunAssignColors.HighSchool.copy(alpha = 0.07f),
+            borderColor = MunAssignColors.HighSchool.copy(alpha = 0.50f),
         )
     } else {
         null
@@ -453,7 +454,7 @@ private fun HighSchoolPositionIcon() {
         Icon(
             Icons.Filled.School,
             contentDescription = "High-school position",
-            tint = HighSchoolColor,
+            tint = MunAssignColors.HighSchool,
             modifier = Modifier.height(18.dp),
         )
     }
@@ -549,7 +550,7 @@ private fun InterestedDelegateChip(
                     Icon(
                         Icons.Filled.School,
                         contentDescription = "High-school delegate",
-                        tint = Color(0xFF8E24AA),
+                        tint = MunAssignColors.HighSchool,
                         modifier = Modifier.height(14.dp),
                     )
                 }
@@ -566,12 +567,12 @@ private fun InterestedDelegateUiState.rankStyle(): RankBadgeStyle =
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         )
         pendingAssignmentLabel != null -> RankBadgeStyle(
-            containerColor = Color(0xFFFFE2A8),
-            contentColor = Color(0xFF4A2B00),
+            containerColor = MunAssignColors.CautionContainer,
+            contentColor = MunAssignColors.CautionContent,
         )
         else -> RankBadgeStyle(
-            containerColor = Color(0xFFDFF5DF),
-            contentColor = Color(0xFF163F1A),
+            containerColor = MunAssignColors.SuccessContainer,
+            contentColor = MunAssignColors.SuccessContent,
         )
     }
 
@@ -582,8 +583,3 @@ private data class RankBadgeStyle(
 
 private val PositionBoardUiState.showsMappingSelector: Boolean
     get() = mappingOptions.isNotEmpty() || mappedCommittee != null || mappingIncomplete
-
-private val HighSchoolColor = Color(0xFF8E24AA)
-private val MissingMappingColor = Color(0xFFF9A825)
-private val InterestBadgeContainerColor = Color(0xFFE0F2F1)
-private val InterestBadgeContentColor = Color(0xFF00695C)

@@ -54,7 +54,9 @@ import javax.swing.JProgressBar
 import javax.swing.JWindow
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.koin.core.context.startKoin
 import org.koin.java.KoinJavaComponent.getKoin
 import org.munika.assignment.di.appModule
@@ -97,7 +99,7 @@ private fun MunAssignApplication(
         splashMinimumVisible = false
     }
 
-    val state by dependencies.viewModel.state.collectAsState()
+    val state by dependencies.viewModel.session.state.collectAsState()
     val startupLoading = state.startupLoading
 
     LaunchedEffect(startupLoading, splashMinimumVisible, mainWindowComposed) {
@@ -114,6 +116,24 @@ private fun MunAssignApplication(
     val windowBoundsTracker = remember { WindowBoundsTracker(restoredWindowState) }
     val windowIcon = remember(appIcon) { appIcon?.toPainter() }
     var mainWindow by remember { mutableStateOf<JFrame?>(null) }
+    var closeRequested by remember { mutableStateOf(false) }
+    LaunchedEffect(closeRequested) {
+        if (closeRequested) {
+            val bounds = mainWindow?.let(windowBoundsTracker::toAppWindowState)
+            val warning = viewModel.shutdown()
+            if (warning != null) System.err.println(warning)
+            withContext(Dispatchers.IO) {
+                if (bounds != null) {
+                    try {
+                        dependencies.windowStateStore.save(bounds)
+                    } catch (failure: java.io.IOException) {
+                        System.err.println("Could not save the window position: ${failure.message}")
+                    }
+                }
+            }
+            exitApplication()
+        }
+    }
     val windowState = rememberWindowState(
         placement = if (restoredWindowState.maximized) WindowPlacement.Maximized else WindowPlacement.Floating,
         position = restoredWindowState.normalLocation?.let { WindowPosition(it.x.dp, it.y.dp) }
@@ -123,12 +143,10 @@ private fun MunAssignApplication(
     Window(
         state = windowState,
         onCloseRequest = {
-            mainWindow?.let { window ->
-                windowBoundsTracker.capture(window)
-                dependencies.windowStateStore.save(windowBoundsTracker.toAppWindowState(window))
+            if (!closeRequested) {
+                mainWindow?.let(windowBoundsTracker::capture)
+                closeRequested = true
             }
-            viewModel.close()
-            exitApplication()
         },
         title = "MunAssign",
         icon = windowIcon,
@@ -144,7 +162,7 @@ private fun MunAssignApplication(
             val windowBoundsListener = WindowBoundsListener(window, windowBoundsTracker)
             val focusReloadListener = object : WindowAdapter() {
                 override fun windowGainedFocus(event: WindowEvent?) {
-                    viewModel.reloadSelectedSynchronizedConference()
+                    viewModel.management.reloadSelectedSynchronizedConference()
                 }
             }
             window.addComponentListener(windowBoundsListener)
@@ -177,68 +195,70 @@ private fun MunAssignApplication(
         App(
             viewModel = viewModel,
             workbookDropFeedback = workbookDropFeedback,
-            onCreateSynchronizedConference = { conferenceName ->
-                saveSynchronizedConferenceFile(window, conferenceName)?.let { selected ->
-                    viewModel.createSynchronizedConference(conferenceName, selected.toPath())
-                }
-            },
-            onMoveConferenceToSynchronized = { conferenceId, conferenceName ->
-                saveSynchronizedConferenceFile(window, conferenceName)?.let { selected ->
-                    viewModel.moveConferenceToSynchronized(conferenceId, selected.toPath())
-                }
-            },
-            onConnectSynchronizedConference = {
-                openMunAssignFile(window, "Connect synchronized conference")?.let { selected ->
-                    viewModel.connectSynchronizedConference(selected.toPath())
-                }
-            },
-            onLocateSynchronizedConference = { conferenceId ->
-                openMunAssignFile(window, "Locate synchronized conference")?.let { selected ->
-                    viewModel.locateSynchronizedConference(conferenceId, selected.toPath())
-                }
-            },
-            onOpenWorkbook = {
-                val dialog = FileDialog(window, "Select update file", FileDialog.LOAD)
-                dialog.filenameFilter = FilenameFilter { _, name -> name.hasWorkbookUpdateExtension() }
-                dialog.isVisible = true
-                if (dialog.file != null) {
-                    when (
-                        val selection = selectWorkbookUpdateFile(
-                            files = listOf(File(dialog.directory, dialog.file)),
-                            hasSelectedConference = viewModel.state.value.selectedConferenceId != null,
-                            loading = viewModel.state.value.loading,
-                        )
-                    ) {
-                        is WorkbookUpdateFileSelection.Accepted -> viewModel.updateFromWorkbook(selection.file.toPath())
-                        is WorkbookUpdateFileSelection.Rejected -> viewModel.rejectWorkbookUpdate(selection.message)
+            desktop = DesktopActions(
+                createSynchronizedConference = { conferenceName ->
+                    saveSynchronizedConferenceFile(window, conferenceName)?.let { selected ->
+                        viewModel.management.createSynchronizedConference(conferenceName, selected.toPath())
                     }
-                }
-            },
-            onExportConference = { conferenceId, conferenceName ->
-                val dialog = FileDialog(window, "Export $conferenceName", FileDialog.SAVE)
-                dialog.file = "${conferenceName.fileSafeName()}.munassign"
-                dialog.isVisible = true
-                val selected = dialog.selectedFileWithMunAssignExtension()
-                if (selected != null && (!selected.exists() || confirmOverwrite(selected))) {
-                    viewModel.exportConference(conferenceId, selected.toPath())
-                }
-            },
-            onImportConferenceAsNew = {
-                openMunAssignFile(window, "Import .munassign")?.let { selected ->
-                    viewModel.importConferenceAsNew(selected.toPath())
-                }
-            },
-            onReplaceConference = { conferenceId, conferenceName ->
-                openMunAssignFile(window, "Replace $conferenceName")?.let { selected ->
-                    viewModel.prepareReplaceConference(conferenceId, selected.toPath())
-                }
-            },
-            onOpenMarkdownExportFolder = {
-                openMarkdownExportFolder(window, appDataPaths.markdownExportDirectory)
-            },
-            onCopyStatusImage = { conference ->
-                runCatching { dependencies.statusImageClipboard.copy(conference) }
-            },
+                },
+                moveConferenceToSynchronized = { conferenceId, conferenceName ->
+                    saveSynchronizedConferenceFile(window, conferenceName)?.let { selected ->
+                        viewModel.management.moveConferenceToSynchronized(conferenceId, selected.toPath())
+                    }
+                },
+                connectSynchronizedConference = {
+                    openMunAssignFile(window, "Connect synchronized conference")?.let { selected ->
+                        viewModel.management.connectSynchronizedConference(selected.toPath())
+                    }
+                },
+                locateSynchronizedConference = { conferenceId ->
+                    openMunAssignFile(window, "Locate synchronized conference")?.let { selected ->
+                        viewModel.management.locateSynchronizedConference(conferenceId, selected.toPath())
+                    }
+                },
+                openWorkbook = {
+                    val dialog = FileDialog(window, "Select update file", FileDialog.LOAD)
+                    dialog.filenameFilter = FilenameFilter { _, name -> name.hasWorkbookUpdateExtension() }
+                    dialog.isVisible = true
+                    if (dialog.file != null) {
+                        when (
+                            val selection = selectWorkbookUpdateFile(
+                                files = listOf(File(dialog.directory, dialog.file)),
+                                hasSelectedConference = viewModel.session.state.value.selectedConference != null,
+                                loading = viewModel.session.state.value.loading,
+                            )
+                        ) {
+                            is WorkbookUpdateFileSelection.Accepted -> viewModel.updates.updateFromWorkbook(selection.file.toPath())
+                            is WorkbookUpdateFileSelection.Rejected -> viewModel.updates.rejectWorkbookUpdate(selection.message)
+                        }
+                    }
+                },
+                exportConference = { conferenceId, conferenceName ->
+                    val dialog = FileDialog(window, "Export $conferenceName", FileDialog.SAVE)
+                    dialog.file = "${conferenceName.fileSafeName()}.munassign"
+                    dialog.isVisible = true
+                    val selected = dialog.selectedFileWithMunAssignExtension()
+                    if (selected != null && (!selected.exists() || confirmOverwrite(selected))) {
+                        viewModel.management.exportConference(conferenceId, selected.toPath())
+                    }
+                },
+                importConferenceAsNew = {
+                    openMunAssignFile(window, "Import .munassign")?.let { selected ->
+                        viewModel.management.importConferenceAsNew(selected.toPath())
+                    }
+                },
+                replaceConference = { conferenceId, conferenceName ->
+                    openMunAssignFile(window, "Replace $conferenceName")?.let { selected ->
+                        viewModel.management.prepareReplaceConference(conferenceId, selected.toPath())
+                    }
+                },
+                openMarkdownExportFolder = {
+                    openMarkdownExportFolder(window, appDataPaths.markdownExportDirectory)
+                },
+                copyStatusImage = { conference ->
+                    runCatching { dependencies.statusImageClipboard.copy(conference) }
+                },
+            ),
         )
     }
 }
@@ -301,12 +321,12 @@ private fun createWorkbookDropTarget(
             val files = event.workbookDropFiles()
             val selection = selectWorkbookUpdateFile(
                 files = files,
-                hasSelectedConference = viewModel.state.value.selectedConferenceId != null,
-                loading = viewModel.state.value.loading,
+                hasSelectedConference = viewModel.session.state.value.selectedConference != null,
+                loading = viewModel.session.state.value.loading,
             )
             when (selection) {
-                is WorkbookUpdateFileSelection.Accepted -> viewModel.updateFromWorkbook(selection.file.toPath())
-                is WorkbookUpdateFileSelection.Rejected -> viewModel.rejectWorkbookUpdate(selection.message)
+                is WorkbookUpdateFileSelection.Accepted -> viewModel.updates.updateFromWorkbook(selection.file.toPath())
+                is WorkbookUpdateFileSelection.Rejected -> viewModel.updates.rejectWorkbookUpdate(selection.message)
             }
             event.dropComplete(true)
         }
@@ -332,8 +352,8 @@ private fun updateWorkbookDropFeedback(
     val files = event.workbookDragFiles()
     val selection = selectWorkbookUpdateFile(
         files = files,
-        hasSelectedConference = viewModel.state.value.selectedConferenceId != null,
-        loading = viewModel.state.value.loading,
+        hasSelectedConference = viewModel.session.state.value.selectedConference != null,
+        loading = viewModel.session.state.value.loading,
     )
     val feedback = when (selection) {
         is WorkbookUpdateFileSelection.Accepted -> WorkbookDropFeedback.Accepted

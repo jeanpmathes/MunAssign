@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import org.munika.assignment.ui.viewmodel.InterestedDelegateUiState
 import org.munika.assignment.ui.viewmodel.SlotBoardStatus
 import org.munika.assignment.ui.viewmodel.SlotBoardUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun SlotContextMenu(
@@ -51,7 +52,7 @@ fun SlotContextMenu(
                                         Icon(
                                             Icons.Filled.School,
                                             contentDescription = "High-school delegate",
-                                            tint = Color(0xFF8E24AA),
+                                            tint = MunAssignColors.HighSchool,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }

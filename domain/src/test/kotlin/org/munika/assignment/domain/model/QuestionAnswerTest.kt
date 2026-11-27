@@ -3,6 +3,7 @@ package org.munika.assignment.domain.model
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class QuestionAnswerTest {
@@ -72,6 +73,38 @@ class QuestionAnswerTest {
         )
         assertEquals(answer.issues, answer.openIssues)
         assertEquals("Yes", answer.rawAnswer)
+    }
+
+    @Test
+    fun `issue inventory scopes identical notice keys to each answer`() {
+        val visa = visaQuestion()
+        val first = answer(PaymentStatus.Paid, visa)
+        val otherQuestion = Question(
+            id = QuestionId("other-visa"),
+            questionText = "Additional visa support?",
+            handling = visa.handling,
+            rules = visa.rules,
+        )
+        val delegate = first.delegate
+        delegate.answers += first
+        delegate.answers += QuestionAnswer(QuestionAnswerId("other-answer"), delegate, otherQuestion, "Yes")
+        val visaIssue = first.issues.single()
+        val acknowledgement = AnswerIssueResolution(
+            id = AnswerIssueResolutionId("resolution"),
+            delegate = delegate,
+            questionId = visa.id,
+            issueKey = visaIssue.key,
+            issueMessage = visaIssue.message,
+            severity = visaIssue.severity,
+            justification = null,
+            resolvedAt = Instant.EPOCH,
+        )
+        delegate.issueResolutions += acknowledgement
+
+        val issues = delegate.issueInventory().associateBy { it.questionId }
+        assertEquals(acknowledgement, issues.getValue(visa.id).resolution)
+        assertNull(issues.getValue(otherQuestion.id).resolution)
+        assertEquals(OpenIssueCounts(0, 1), delegate.openIssueCounts())
     }
 
     private fun answer(paymentStatus: PaymentStatus, question: Question): QuestionAnswer {

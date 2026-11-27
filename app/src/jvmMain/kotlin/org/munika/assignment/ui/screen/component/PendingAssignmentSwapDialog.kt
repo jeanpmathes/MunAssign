@@ -22,7 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import org.munika.assignment.ui.viewmodel.DelegateSchoolFit
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.ui.viewmodel.PendingAssignmentSwapUiState
 import org.munika.assignment.ui.viewmodel.SwapDelegateUiState
 
@@ -84,7 +84,7 @@ private fun SwapDelegateReview(delegate: SwapDelegateUiState) {
         Text("From: ${delegate.beforeLabel}")
         Text("To: ${delegate.afterLabel}")
         Text(if (delegate.heartbrokenAfter) "Still assigned outside preferences." else "Receives a ranked preference.")
-        if (delegate.schoolFit == DelegateSchoolFit.Mismatch) {
+        if (delegate.schoolFit == SchoolLevelFit.Mismatch) {
             Text("Warning: school level does not match this position.", color = MaterialTheme.colorScheme.error)
         }
         if (!delegate.paymentTierKnown) {

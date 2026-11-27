@@ -1,6 +1,6 @@
 package org.munika.assignment.domain.usecase
 
-import org.munika.assignment.domain.model.Conference
+import org.munika.assignment.domain.model.ConferenceSummary
 import org.munika.assignment.domain.repository.ConferenceRepository
 
 /**
@@ -9,6 +9,6 @@ import org.munika.assignment.domain.repository.ConferenceRepository
 class ListConferencesUseCase(
     private val conferenceRepository: ConferenceRepository,
 ) {
-    suspend operator fun invoke(): List<Conference> =
+    suspend operator fun invoke(): List<ConferenceSummary> =
         conferenceRepository.listConferences()
 }

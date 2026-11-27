@@ -57,6 +57,7 @@ import org.munika.assignment.ui.viewmodel.IssueManagerUiState
 import org.munika.assignment.ui.viewmodel.IssueUiState
 import org.munika.assignment.domain.model.PaymentTier
 import org.munika.assignment.ui.screen.component.BoardTooltip
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun IssueManagerPanel(
@@ -262,7 +263,7 @@ private fun IssueRow(
                 )
                 if (issue.delegateIsHighSchooler) {
                     TooltipIcon("High-school delegate") {
-                        Icon(Icons.Filled.School, contentDescription = "High-school delegate", modifier = Modifier.size(16.dp), tint = HighSchoolColor)
+                        Icon(Icons.Filled.School, contentDescription = "High-school delegate", modifier = Modifier.size(16.dp), tint = MunAssignColors.HighSchool)
                     }
                 }
             }
@@ -325,9 +326,9 @@ private fun SeverityText(text: String, isWarning: Boolean, resolved: Boolean = f
         color = if (resolved) {
             MaterialTheme.colorScheme.onSurfaceVariant
         } else if (isWarning) {
-            WarningTextColor
+            MunAssignColors.WarningText
         } else {
-            NoticeTextColor
+            MunAssignColors.NoticeContent
         },
         textDecoration = if (resolved) TextDecoration.LineThrough else TextDecoration.None,
     )
@@ -402,7 +403,3 @@ private fun ResolveIssueDialog(
         },
     )
 }
-
-private val WarningTextColor = Color(0xFF8A4A00)
-private val NoticeTextColor = Color(0xFF0B4F66)
-private val HighSchoolColor = Color(0xFF8E24AA)

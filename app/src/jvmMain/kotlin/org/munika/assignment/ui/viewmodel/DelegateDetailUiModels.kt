@@ -3,10 +3,10 @@ package org.munika.assignment.ui.viewmodel
 import java.time.format.DateTimeFormatter
 import org.munika.assignment.domain.model.AnswerIssueSeverity
 import org.munika.assignment.domain.model.AssignmentStatus
-import org.munika.assignment.domain.model.CommitteeMode
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.Delegate
 import org.munika.assignment.domain.model.DelegateId
+import org.munika.assignment.domain.model.DelegateIssue
 import org.munika.assignment.domain.model.LanguageLevel
 import org.munika.assignment.domain.model.MunExperienceLevel
 import org.munika.assignment.domain.model.PaymentStatus
@@ -15,8 +15,9 @@ import org.munika.assignment.domain.model.PendingAssignmentSwap
 import org.munika.assignment.domain.model.Position
 import org.munika.assignment.domain.model.Preference
 import org.munika.assignment.domain.model.PreferenceSource
-import org.munika.assignment.domain.model.ResolvedAnswerIssue
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.domain.model.StandardQuestionRoles
+import org.munika.assignment.domain.model.issueInventory
 import org.munika.assignment.domain.model.pendingAssignmentSwaps
 
 data class DelegateDetailUiState(
@@ -153,14 +154,8 @@ data class DelegateAssignmentPositionUiState(
     val fullyFits: Boolean,
     val paymentTierMismatch: PaymentTierMismatchUiState?,
     val paymentTierKnown: Boolean,
-    val schoolFit: DelegateSchoolFit,
+    val schoolFit: SchoolLevelFit,
 )
-
-enum class DelegateSchoolFit {
-    Match,
-    Mismatch,
-    Unknown,
-}
 
 data class PreferenceSlotStatusUiState(
     val label: String,
@@ -219,6 +214,7 @@ fun Conference.toDelegateDetailUiState(
     swaps: Map<DelegateId, List<PendingAssignmentSwap>> = pendingAssignmentSwaps(),
 ): DelegateDetailUiState? {
     val delegate = delegates.firstOrNull { it.id.value == delegateId } ?: return null
+    val issuesBySource = delegate.issueInventory().groupBy { it.source }
     val currentSlot = delegate.currentSlot
     val dateFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     val displayAnswers = delegate.answers
@@ -232,35 +228,18 @@ fun Conference.toDelegateDetailUiState(
         }
         .sortedWith(compareBy<org.munika.assignment.domain.model.QuestionAnswer> { it.question.displayOrder }.thenBy { it.question.questionText })
         .map { answer ->
+            val answerIssues = issuesBySource[DelegateIssue.Source.Answer(answer)].orEmpty()
             DelegateAnswerUiState(
                 label = answer.question.displayLabel,
                 answer = answer.rawAnswer?.takeIf { it.isNotBlank() } ?: "No answer",
-                issues = answer.openIssues.map { issue ->
-                    DelegateAnswerIssueUiState(
-                        questionId = answer.question.id.value,
-                        issueKey = issue.key,
-                        message = issue.message,
-                        severity = issue.severity.name,
-                        isWarning = issue.severity == AnswerIssueSeverity.Warning,
-                    )
-                },
-                resolvedIssues = answer.resolvedIssues.map { resolved ->
-                    resolved.toDelegateResolvedIssueUiState(answer.question.id.value)
-                },
+                issues = answerIssues.mapNotNull(DelegateIssue::toOpenIssueUiState),
+                resolvedIssues = answerIssues.mapNotNull(DelegateIssue::toResolvedIssueUiState),
             )
         }
-    val profileIssues = delegate.openProfileIssues().map { issue ->
-        DelegateAnswerIssueUiState(
-            questionId = null,
-            issueKey = issue.key,
-            message = issue.message,
-            severity = issue.severity.name,
-            isWarning = issue.severity == AnswerIssueSeverity.Warning,
-        )
-    }
-    val resolvedProfileIssues = delegate.resolvedProfileIssues().map { resolved ->
-        resolved.toDelegateResolvedIssueUiState(questionId = null)
-    }
+    val profileEntries = issuesBySource[DelegateIssue.Source.Profile].orEmpty()
+    val profileIssues = profileEntries.mapNotNull(DelegateIssue::toOpenIssueUiState)
+    val resolvedProfileIssues = profileEntries.mapNotNull(DelegateIssue::toResolvedIssueUiState)
+    val unpaidAssignmentEntries = issuesBySource[DelegateIssue.Source.UnpaidAssignment].orEmpty()
     val commentRows = delegate.comments
         .sortedWith(compareBy<org.munika.assignment.domain.model.DelegateComment> { it.createdAt }.thenBy { it.id.value })
         .map { comment ->
@@ -287,18 +266,8 @@ fun Conference.toDelegateDetailUiState(
         id = delegate.id.value,
         name = delegate.displayName,
         active = delegate.active,
-        unpaidAssignmentIssues = delegate.openUnpaidAssignmentIssues().map { issue ->
-            DelegateAnswerIssueUiState(
-                questionId = null,
-                issueKey = issue.key,
-                message = issue.message,
-                severity = issue.severity.name,
-                isWarning = true,
-            )
-        },
-        resolvedUnpaidAssignmentIssues = delegate.resolvedUnpaidAssignmentIssues().map { resolved ->
-            resolved.toDelegateResolvedIssueUiState(questionId = null)
-        },
+        unpaidAssignmentIssues = unpaidAssignmentEntries.mapNotNull(DelegateIssue::toOpenIssueUiState),
+        resolvedUnpaidAssignmentIssues = unpaidAssignmentEntries.mapNotNull(DelegateIssue::toResolvedIssueUiState),
         paymentStatus = delegate.paymentStatusChip(),
         paymentTier = delegate.paymentTier,
         paymentTierStatus = if (delegate.paymentStatus == PaymentStatus.Paid) {
@@ -407,16 +376,29 @@ fun Conference.toDelegateDetailUiState(
     )
 }
 
-private fun ResolvedAnswerIssue.toDelegateResolvedIssueUiState(questionId: String?): DelegateResolvedIssueUiState =
-    DelegateResolvedIssueUiState(
-        questionId = questionId,
-        resolutionId = resolution.id.value,
+private fun DelegateIssue.toOpenIssueUiState(): DelegateAnswerIssueUiState? {
+    if (resolution != null) return null
+    return DelegateAnswerIssueUiState(
+        questionId = questionId?.value,
         issueKey = issue.key,
         message = issue.message,
         severity = issue.severity.name,
         isWarning = issue.severity == AnswerIssueSeverity.Warning,
-        justification = resolution.justification,
     )
+}
+
+private fun DelegateIssue.toResolvedIssueUiState(): DelegateResolvedIssueUiState? {
+    val acknowledgement = resolution ?: return null
+    return DelegateResolvedIssueUiState(
+        questionId = questionId?.value,
+        resolutionId = acknowledgement.id.value,
+        issueKey = issue.key,
+        message = issue.message,
+        severity = issue.severity.name,
+        isWarning = issue.severity == AnswerIssueSeverity.Warning,
+        justification = acknowledgement.justification,
+    )
+}
 
 private fun org.munika.assignment.domain.model.AnswerIssueResolution.commentBody(): String =
     buildString {
@@ -568,18 +550,17 @@ private fun Delegate.toAssignmentOptionsUiState(currentSlot: org.munika.assignme
         val positions = committee.positions.mapNotNull { position ->
             val openSlots = position.slots.filter { it.isEmpty }.sortedBy { it.index }
             val openSlot = openSlots.firstOrNull() ?: return@mapNotNull null
-            val schoolFit = schoolFitFor(position)
-            val fullyFits = paymentTier == committee.paymentTier && schoolFit == DelegateSchoolFit.Match
+            val assessment = assessAssignmentTo(position)
             DelegateAssignmentPositionUiState(
                 id = position.id.value,
                 label = position.displayName,
                 flagAssetName = position.countryFlagAssetName,
                 openSlotId = openSlot.id.value,
                 openSlotCount = openSlots.size,
-                fullyFits = fullyFits,
-                paymentTierMismatch = paymentTierMismatchFor(committee),
-                paymentTierKnown = paymentTier != null,
-                schoolFit = schoolFit,
+                fullyFits = assessment.fullyFits,
+                paymentTierMismatch = assessment.paymentTier.toMismatchUiState(),
+                paymentTierKnown = assessment.paymentTier.fit.tierKnown,
+                schoolFit = assessment.schoolLevelFit,
             )
         }.sortedWith(
             compareByDescending<DelegateAssignmentPositionUiState> { it.fullyFits }
@@ -606,10 +587,3 @@ private fun Delegate.toAssignmentOptionsUiState(currentSlot: org.munika.assignme
         committees = committees,
     )
 }
-
-internal fun Delegate.schoolFitFor(position: Position): DelegateSchoolFit =
-    when (position.effectiveCommitteeMode) {
-        CommitteeMode.HighSchool -> if (isHighSchooler) DelegateSchoolFit.Match else DelegateSchoolFit.Mismatch
-        CommitteeMode.University -> if (isHighSchooler) DelegateSchoolFit.Mismatch else DelegateSchoolFit.Match
-        CommitteeMode.Mapped, null -> DelegateSchoolFit.Unknown
-    }

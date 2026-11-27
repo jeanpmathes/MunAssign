@@ -3,6 +3,7 @@ package org.munika.assignment.data.db.mapper
 import java.time.Instant
 import java.time.LocalDate
 import org.munika.assignment.data.db.model.ConferenceGraphRows
+import org.munika.assignment.data.db.model.MymunUpdateFilenameSignatureRow
 import org.munika.assignment.data.db.model.DelegateQuestionRuleRow
 import org.munika.assignment.data.db.model.DelegateRow
 import org.munika.assignment.domain.model.AnswerIssueResolution
@@ -58,7 +59,6 @@ import org.munika.assignment.domain.model.SlotId
 import org.munika.assignment.domain.model.StandardQuestionHandlingTypes
 import org.munika.assignment.domain.model.StandardQuestionRoles
 import org.munika.assignment.domain.model.TypedAnswerMappings
-import org.munika.assignment.domain.repository.PreferenceValueOrigin
 
 /**
  * Rehydrates table-shaped rows into a connected domain object graph.
@@ -66,6 +66,17 @@ import org.munika.assignment.domain.repository.PreferenceValueOrigin
  * Missing references indicate corrupt persisted data and fail fast with row-specific messages.
  */
 object ConferenceGraphMapper {
+    internal fun toFilenameSignatures(rows: List<MymunUpdateFilenameSignatureRow>): List<MymunUpdateFilenameSignature> =
+        rows.sortedByDescending { it.trustedAtEpochMillis }.map { signature ->
+            MymunUpdateFilenameSignature(
+                id = MymunUpdateFilenameSignatureId(signature.id),
+                parts = signature.parts.sortedBy { it.displayOrder }.map { part ->
+                    MymunUpdateFilenamePart(part.displayValue, part.normalizedValue)
+                },
+                trustedAt = signature.trustedAtEpochMillis.toInstant(),
+            )
+        }
+
     fun toDomain(rows: ConferenceGraphRows): Conference {
         val conference = Conference(
             id = ConferenceId(rows.conference.id),
@@ -74,17 +85,7 @@ object ConferenceGraphMapper {
             createdAt = rows.conference.createdAtEpochMillis.toInstant(),
             updatedAt = rows.conference.updatedAtEpochMillis.toInstant(),
             lastMymunUpdateAt = rows.conference.lastMymunUpdateAtEpochMillis?.toInstant(),
-            mymunUpdateFilenameSignatures = rows.mymunUpdateFilenameSignatures
-                .sortedByDescending { it.trustedAtEpochMillis }
-                .mapTo(mutableListOf()) { signature ->
-                    MymunUpdateFilenameSignature(
-                        id = MymunUpdateFilenameSignatureId(signature.id),
-                        parts = signature.parts.sortedBy { it.displayOrder }.map { part ->
-                            MymunUpdateFilenamePart(part.displayValue, part.normalizedValue)
-                        },
-                        trustedAt = signature.trustedAtEpochMillis.toInstant(),
-                    )
-                },
+            mymunUpdateFilenameSignatures = toFilenameSignatures(rows.mymunUpdateFilenameSignatures).toMutableList(),
         )
 
         val committeesById = rows.committees.associate { row ->
@@ -140,13 +141,12 @@ object ConferenceGraphMapper {
             row.id to delegation
         }
 
-        val correctedDelegateIds = rows.preferenceCompletions
-            .filter { correction ->
-                correction.emptyAcknowledged ||
-                    correction.origin == PreferenceValueOrigin.Organizer.name ||
-                    correction.positionId != correction.baselinePositionId
-            }
-            .mapTo(mutableSetOf()) { it.delegateId }
+        val savedPreferenceCards = rows.preferenceCompletions.associate { row ->
+            (row.delegateId to row.rank) to row.toSavedPreferenceCard()
+        }
+        val correctedDelegateIds = savedPreferenceCards.entries
+            .filter { (_, saved) -> saved.hasOrganizerChange }
+            .mapTo(mutableSetOf()) { (delegateAndRank, _) -> delegateAndRank.first }
         val delegatesById = rows.delegates.associate { row ->
             val delegate = row.toDomain(
                 conference = conference,
@@ -181,7 +181,6 @@ object ConferenceGraphMapper {
             row.id to reservation
         }
 
-        val correctionsByDelegateAndRank = rows.preferenceCompletions.associateBy { it.delegateId to it.rank }
         rows.preferences.forEach { row ->
             val delegate = requireNotNull(delegatesById[row.delegateId]) {
                 "Preference ${row.id} references missing delegate ${row.delegateId}."
@@ -195,13 +194,7 @@ object ConferenceGraphMapper {
                 position = position,
                 rank = row.rank,
                 rawPreferenceText = row.rawPreferenceText,
-                source = correctionsByDelegateAndRank[row.delegateId to row.rank]?.let { correction ->
-                    when {
-                        correction.origin == PreferenceValueOrigin.Organizer.name -> PreferenceSource.OrganizerCompletion
-                        correction.baselinePositionId != row.positionId -> PreferenceSource.OrganizerCorrection
-                        else -> PreferenceSource.Mymun
-                    }
-                } ?: PreferenceSource.Mymun,
+                source = savedPreferenceCards[row.delegateId to row.rank]?.sourceOf(position.id) ?: PreferenceSource.Mymun,
             )
         }
 
@@ -246,7 +239,7 @@ object ConferenceGraphMapper {
                 visibleInDelegateDetail = row.visibleInDelegateDetail,
                 organizerLabel = row.organizerLabel,
                 displayOrder = row.displayOrder,
-                rules = rules.ifEmpty { handling.defaultRules() },
+                rules = rules.ifEmpty { StandardQuestionHandlingTypes.defaultRulesFor(handling) },
                 mappings = TypedAnswerMappings(
                     munExperience = rows.munExperienceMappings
                         .filter { it.questionId == row.id }
@@ -368,13 +361,6 @@ object ConferenceGraphMapper {
             "notice_when_non_blank", "warn_when_non_blank" -> NoticeWhenNonBlank(textParameter ?: "Answer requires attention.")
             "required_answer" -> RequiredAnswer(textParameter ?: "Answer is required.")
             else -> null
-        }
-
-    private fun org.munika.assignment.domain.model.QuestionHandlingType.defaultRules(): List<AnswerRule> =
-        when (this) {
-            StandardQuestionHandlingTypes.CommitteeChoiceExplanation -> listOf(MinimumSentenceCount(3))
-            StandardQuestionHandlingTypes.VisaSupport -> listOf(NoticeWhenAffirmative("Visa support requested."))
-            else -> emptyList()
         }
 
     private fun Long.toInstant(): Instant = Instant.ofEpochMilli(this)

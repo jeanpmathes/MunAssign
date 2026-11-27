@@ -37,6 +37,7 @@ import org.munika.assignment.ui.screen.component.containerColor
 import org.munika.assignment.ui.screen.component.PaymentTierMismatchIcon
 import org.munika.assignment.ui.viewmodel.AssignmentDelegateCandidateUiState
 import org.munika.assignment.ui.viewmodel.SlotBoardUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 fun AddDelegateToSlotDialog(
@@ -150,7 +151,7 @@ private fun DelegateCandidateRow(
                     Icon(
                         Icons.Filled.School,
                         contentDescription = "High-school delegate",
-                        tint = Color(0xFF8E24AA),
+                        tint = MunAssignColors.HighSchool,
                         modifier = Modifier.size(16.dp),
                     )
                 }

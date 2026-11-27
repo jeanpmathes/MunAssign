@@ -30,10 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.ui.viewmodel.DelegateAssignmentCommitteeUiState
 import org.munika.assignment.ui.viewmodel.DelegateAssignmentPositionUiState
 import org.munika.assignment.ui.viewmodel.DelegatePreferenceUiState
-import org.munika.assignment.ui.viewmodel.DelegateSchoolFit
 
 @Composable
 internal fun ReplacePendingPreferenceDialog(
@@ -175,11 +175,11 @@ private fun AssignmentPositionRow(
             }
         }
         when (position.schoolFit) {
-            DelegateSchoolFit.Match -> Unit
-            DelegateSchoolFit.Mismatch -> BoardTooltip("The delegate and position school levels do not match.") {
+            SchoolLevelFit.Match -> Unit
+            SchoolLevelFit.Mismatch -> BoardTooltip("The delegate and position school levels do not match.") {
                 Icon(Icons.Filled.School, contentDescription = "School-level mismatch", tint = MaterialTheme.colorScheme.error)
             }
-            DelegateSchoolFit.Unknown -> BoardTooltip("This mapped position has no effective school level yet.") {
+            SchoolLevelFit.Unknown -> BoardTooltip("This mapped position has no effective school level yet.") {
                 Icon(Icons.Filled.Warning, contentDescription = "School level unknown", tint = MaterialTheme.colorScheme.error)
             }
         }

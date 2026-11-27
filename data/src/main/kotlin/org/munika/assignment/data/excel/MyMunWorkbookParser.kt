@@ -43,7 +43,7 @@ class MyMunWorkbookParser {
 
             val countries = countriesSheet?.let { parseCountries(it, issues) }.orEmpty()
             val countryLookup = countries.associateBy {
-                PositionKey(normalizeLookup(it.committeeName), normalizeLookup(it.memberName))
+                PositionKey(normalizeMymunLookup(it.committeeName), normalizeMymunLookup(it.memberName))
             }
 
             val delegateParse = delegatesSheet?.let { parseDelegates(it, countryLookup, issues) } ?: DelegateParseResult()
@@ -207,7 +207,7 @@ class MyMunWorkbookParser {
                 }
                 val parsed = parsePreference(rawPreference)
                 val resolved = parsed?.let {
-                    countryLookup[PositionKey(normalizeLookup(it.committeeName), normalizeLookup(it.positionName))]
+                    countryLookup[PositionKey(normalizeMymunLookup(it.committeeName), normalizeMymunLookup(it.positionName))]
                 }
 
                 if (parsed == null || resolved == null) {
@@ -280,10 +280,10 @@ class MyMunWorkbookParser {
     private fun duplicateDelegateIssues(delegates: List<MymunDelegateRow>): List<MymunValidationIssue> =
         delegates.groupBy {
             listOf(
-                normalizeLookup(it.firstName),
-                normalizeLookup(it.lastName),
+                normalizeMymunLookup(it.firstName),
+                normalizeMymunLookup(it.lastName),
                 it.normalizedEmail,
-                normalizeLookup(it.zipCode.orEmpty()),
+                normalizeMymunLookup(it.zipCode.orEmpty()),
                 it.dateOfBirth?.toString().orEmpty(),
             )
         }.values.filter { it.size > 1 }.map { duplicateRows ->
@@ -297,7 +297,7 @@ class MyMunWorkbookParser {
 
     private fun duplicateQuestionColumnIssues(questionColumns: List<MymunQuestionColumn>): List<MymunValidationIssue> =
         questionColumns
-            .groupBy { normalizeHeader(it.questionText) }
+            .groupBy { normalizeMymunLookup(it.questionText) }
             .values
             .filter { it.size > 1 }
             .map { duplicates ->
@@ -317,7 +317,7 @@ class MyMunWorkbookParser {
         headerRow.cellIterator().forEach { cell ->
             val header = cell.text().trim()
             if (header.isNotEmpty()) {
-                headers[normalizeHeader(header)] = cell.columnIndex
+                headers[normalizeMymunLookup(header)] = cell.columnIndex
                 orderedHeaders += header
             }
         }
@@ -408,9 +408,6 @@ class MyMunWorkbookParser {
             else -> null
         }
 
-    private fun normalizeLookup(value: String): String =
-        normalizeHeader(value)
-
     private fun String.trimToNull(): String? = trim().takeIf { it.isNotEmpty() }
 
     private fun Row.text(headers: HeaderMap, header: String): String =
@@ -480,9 +477,9 @@ class MyMunWorkbookParser {
         private val normalizedHeaders: Map<String, Int>,
         val orderedHeaders: List<String>,
     ) {
-        fun contains(header: String): Boolean = normalizedHeaders.containsKey(normalizeHeader(header))
+        fun contains(header: String): Boolean = normalizedHeaders.containsKey(normalizeMymunLookup(header))
 
-        fun indexOrNull(header: String): Int? = normalizedHeaders[normalizeHeader(header)]
+        fun indexOrNull(header: String): Int? = normalizedHeaders[normalizeMymunLookup(header)]
 
         fun columnIndex(header: String): Int = indexOrNull(header) ?: error("Missing header: $header")
     }
@@ -542,7 +539,6 @@ class MyMunWorkbookParser {
         const val DelegationSubmittedAt = "Submitted At"
         const val DelegationCreatedAt = "Created At"
 
-        val Whitespace = Regex("\\s+")
         val PreferenceHeader = Regex("""Preference\s+(\d+)""", RegexOption.IGNORE_CASE)
 
         val ToleratedDateFormats: List<DateTimeFormatter> = listOf(
@@ -551,8 +547,5 @@ class MyMunWorkbookParser {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
         )
-
-        fun normalizeHeader(value: String): String =
-            value.trim().replace(Whitespace, " ").lowercase(Locale.ROOT)
     }
 }

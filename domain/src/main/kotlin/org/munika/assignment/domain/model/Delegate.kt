@@ -54,9 +54,13 @@ class Delegate(
     val currentPosition: Position?
         get() = currentSlot?.position
 
+    /** Whether and why the organizer may make a new assignment for this delegate. */
+    val assignmentEligibility: AssignmentEligibility
+        get() = AssignmentEligibility.assess(active, paymentStatus == PaymentStatus.Paid, profile.applicationStatus)
+
     /** Whether the delegate may appear in assignment workflows. */
     val isAssignmentEligible: Boolean
-        get() = active && paymentStatus == PaymentStatus.Paid && profile.isUsableForAssignment
+        get() = assignmentEligibility == AssignmentEligibility.Eligible
 
     fun age(today: LocalDate = LocalDate.now()): Int? =
         profile.dateOfBirth?.let { Period.between(it, today).years }
@@ -84,6 +88,17 @@ class Delegate(
 
     val isHighSchooler: Boolean
         get() = highSchoolerStatus == HighSchoolerStatus.Yes
+
+    /** Capacity bucket based on the delegate's own school level. */
+    val personalSchoolCapacityBucket: SchoolCapacityBucket
+        get() = if (isHighSchooler) SchoolCapacityBucket.HighSchool else SchoolCapacityBucket.University
+
+    /** Assigned delegates consume their position's bucket, including unmapped positions with no bucket. */
+    val capacityBucket: SchoolCapacityBucket?
+        get() {
+            val position = currentPosition ?: return personalSchoolCapacityBucket
+            return SchoolCapacityBucket.fromEffectiveMode(position.effectiveCommitteeMode)
+        }
 
     val languageLevel: LanguageLevel?
         get() = answers.firstNotNullOfOrNull { answer ->
@@ -129,12 +144,7 @@ class Delegate(
     /** Returns the warning derived when delegate and effective position school levels differ. */
     fun schoolAssignmentIssues(): List<AnswerIssue> {
         val position = currentPosition ?: return emptyList()
-        val positionIsHighSchool = when (position.effectiveCommitteeMode) {
-            CommitteeMode.HighSchool -> true
-            CommitteeMode.University -> false
-            CommitteeMode.Mapped, null -> return emptyList()
-        }
-        if (isHighSchooler == positionIsHighSchool) return emptyList()
+        if (schoolLevelFitFor(position) != SchoolLevelFit.Mismatch) return emptyList()
         val message = if (isHighSchooler) {
             "High-school delegate is assigned to university position " +
                 "${position.committee.displayName} (${position.displayName})."
@@ -200,36 +210,78 @@ class Delegate(
     }
 
     /** Returns the issue that assigning this delegate to [committee] would create, if any. */
-    fun paymentTierIssueFor(committee: Committee): AnswerIssue? {
-        require(committee.conference === conference) { "Committee must belong to the delegate's conference." }
-        if (!isAssignmentEligible) return null
-        val delegateTier = paymentTier ?: return AnswerIssue(
-            message = "Paid delegate has no payment tier.",
-            severity = AnswerIssueSeverity.Warning,
-            key = PaymentTierMissingIssueKey,
+    fun paymentTierIssueFor(committee: Committee): AnswerIssue? =
+        paymentTierIssueFor(committee, paymentTierFitFor(committee))
+
+    /** Assesses current or proposed tier fit using the same rules as payment-tier issues. */
+    fun assessPaymentTierIn(committee: Committee): PaymentTierAssessment {
+        val fit = paymentTierFitFor(committee)
+        val issue = if (fit.hasMismatch) paymentTierIssueFor(committee, fit) else null
+        return PaymentTierAssessment(
+            fit = fit,
+            mismatchAcknowledged = issue != null && resolutionFor(questionId = null, issue) != null,
         )
+    }
+
+    /** Assesses a position without changing the delegate or either assignment. */
+    fun assessAssignmentTo(position: Position): AssignmentAssessment =
+        AssignmentAssessment(
+            eligibility = assignmentEligibility,
+            schoolLevelFit = schoolLevelFitFor(position),
+            paymentTier = assessPaymentTierIn(position.committee),
+        )
+
+    private fun schoolLevelFitFor(position: Position): SchoolLevelFit {
+        val bucket = SchoolCapacityBucket.fromEffectiveMode(position.effectiveCommitteeMode)
+        return when (bucket) {
+            null -> SchoolLevelFit.Unknown
+            personalSchoolCapacityBucket -> SchoolLevelFit.Match
+            else -> SchoolLevelFit.Mismatch
+        }
+    }
+
+    private fun paymentTierFitFor(committee: Committee): PaymentTierFit {
+        require(committee.conference === conference) { "Committee must belong to the delegate's conference." }
         return when {
-            delegateTier == PaymentTier.Reduced && committee.paymentTier == PaymentTier.Full ->
+            !isAssignmentEligible -> PaymentTierFit.NotApplicable
+            paymentTier == null -> PaymentTierFit.MissingTier
+            paymentTier == committee.paymentTier -> PaymentTierFit.Match
+            paymentTier == PaymentTier.Full -> PaymentTierFit.FullIntoReduced
+            else -> PaymentTierFit.ReducedIntoFull
+        }
+    }
+
+    private fun paymentTierIssueFor(committee: Committee, fit: PaymentTierFit): AnswerIssue? =
+        when (fit) {
+            PaymentTierFit.NotApplicable, PaymentTierFit.Match -> null
+            PaymentTierFit.MissingTier -> AnswerIssue(
+                message = "Paid delegate has no payment tier.",
+                severity = AnswerIssueSeverity.Warning,
+                key = PaymentTierMissingIssueKey,
+            )
+            PaymentTierFit.ReducedIntoFull ->
                 AnswerIssue(
                     message = "Reduced-tier delegate is assigned to Full-tier committee ${committee.displayName}.",
                     severity = AnswerIssueSeverity.Warning,
-                    key = "Warning:payment_tier_reduced_in_full:${committee.id.value}",
+                key = PaymentTierMismatchIssueKey.reducedIntoFull(committee.id),
                 )
-            delegateTier == PaymentTier.Full && committee.paymentTier == PaymentTier.Reduced ->
+            PaymentTierFit.FullIntoReduced ->
                 AnswerIssue(
                     message = "Full-tier delegate is assigned to Reduced-tier committee ${committee.displayName}.",
                     severity = AnswerIssueSeverity.Notice,
-                    key = "Notice:payment_tier_full_in_reduced:${committee.id.value}",
+                key = PaymentTierMismatchIssueKey.fullIntoReduced(committee.id),
                 )
-            else -> null
         }
-    }
 
     /** Returns unresolved payment issues, always retaining the non-dismissible missing-tier warning. */
     fun openPaymentTierIssues(): List<AnswerIssue> =
         paymentTierIssues().filter { issue ->
             issue.key == PaymentTierMissingIssueKey || resolutionFor(questionId = null, issue) == null
         }
+
+    /** Counts open issues across answers, the delegate's profile, and assignment or payment rules. */
+    fun openIssueCounts(today: LocalDate = LocalDate.now()): OpenIssueCounts =
+        issueInventory(today).countOpenIssues()
 
     /** Returns acknowledged assignment mismatches that are still present. */
     fun resolvedPaymentTierIssues(): List<ResolvedAnswerIssue> =

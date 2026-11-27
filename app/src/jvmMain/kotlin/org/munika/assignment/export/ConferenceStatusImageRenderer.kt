@@ -14,6 +14,9 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import org.munika.assignment.domain.model.CommitteeMode
+import org.munika.assignment.domain.model.SchoolCapacityBucket
+import org.munika.assignment.ui.theme.HighSchoolRgb
+import org.munika.assignment.ui.theme.WarningTextRgb
 
 /** Renders a fixed-size, phone-friendly square conference status card. */
 internal object ConferenceStatusImageRenderer {
@@ -43,7 +46,7 @@ internal object ConferenceStatusImageRenderer {
     }
 
     private fun Graphics2D.drawCapacitySection(report: ConferenceStatusReport) {
-        val capacities = CapacityBucket.entries.map { bucket ->
+        val capacities = SchoolCapacityBucket.entries.map { bucket ->
             report.capacities.firstOrNull { it.bucket == bucket } ?: CapacityStatus(bucket, 0, 0, 0, 0, 0, 0, 0)
         }
         drawCapacityCard(capacities[0], 48, 120, 480, 245)
@@ -53,12 +56,12 @@ internal object ConferenceStatusImageRenderer {
     private fun Graphics2D.drawCapacityCard(status: CapacityStatus, x: Int, y: Int, width: Int, height: Int) {
         drawCard(x, y, width, height)
         val label = when (status.bucket) {
-            CapacityBucket.HighSchool -> "HIGH SCHOOL"
-            CapacityBucket.University -> "UNIVERSITY"
+            SchoolCapacityBucket.HighSchool -> "HIGH SCHOOL"
+            SchoolCapacityBucket.University -> "UNIVERSITY"
         }
         val bucketColor = when (status.bucket) {
-            CapacityBucket.HighSchool -> HighSchool
-            CapacityBucket.University -> BrandBlue
+            SchoolCapacityBucket.HighSchool -> HighSchool
+            SchoolCapacityBucket.University -> BrandBlue
         }
         drawText(label, x + 24, y + 37, font(14, Font.BOLD), bucketColor)
         drawText("${status.committedSlots} / ${status.totalSlots} committed", x + 24, y + 82, font(27, Font.BOLD), Ink)
@@ -75,7 +78,7 @@ internal object ConferenceStatusImageRenderer {
         drawCapacityBar(status, x + 24, y + 106, width - 48, 24)
         val legends = listOf(
             LegendItem("Assigned", status.assigned, Assigned),
-            LegendItem("Confirmed", status.confirmed, Confirmed),
+            LegendItem("Confirmed", status.confirmed, BrandBlue),
             LegendItem("Accepted", status.accepted, Accepted),
             LegendItem("Reserved", status.reserved, Reserved),
         )
@@ -92,7 +95,7 @@ internal object ConferenceStatusImageRenderer {
         if (status.totalSlots > 0) {
             val segments = listOf(
                 status.assigned to Assigned,
-                status.confirmed to Confirmed,
+                status.confirmed to BrandBlue,
                 status.accepted to Accepted,
                 status.reserved to Reserved,
                 status.freeSlots to Free,
@@ -166,7 +169,7 @@ internal object ConferenceStatusImageRenderer {
         val fittedName = committee.name.ellipsize(fontMetrics, width - 132)
         val titleColor = when (committee.mode) {
             CommitteeMode.HighSchool -> HighSchool
-            CommitteeMode.University -> UniversityCommittee
+            CommitteeMode.University -> BrandBlue
             CommitteeMode.Mapped -> MappedCommittee
         }
         drawText(fittedName, x + 18, y + 34, nameFont, titleColor)
@@ -302,16 +305,14 @@ internal object ConferenceStatusImageRenderer {
     private val Shadow = Color(0xE8, 0xEC, 0xF2)
     private val Track = Color(0xE7, 0xEC, 0xF2)
     private val BrandBlue = Color(0x31, 0x5E, 0xBA)
-    private val HighSchool = Color(0x8E, 0x24, 0xAA)
-    private val UniversityCommittee = Color(0x31, 0x5E, 0xBA)
+    private val HighSchool = Color(HighSchoolRgb)
     private val MappedCommittee = Color(0x0F, 0x76, 0x6E)
     private val Assigned = Color(0x16, 0x86, 0x6D)
-    private val Confirmed = Color(0x31, 0x5E, 0xBA)
     private val Accepted = Color(0xB8, 0x58, 0x7A)
     private val Reserved = Color(0x53, 0x60, 0x6F)
     private val Free = Color(0xDD, 0xE3, 0xEA)
     private val WarningBackground = Color(0xFF, 0xF0, 0xD0)
-    private val WarningInk = Color(0x8A, 0x4A, 0x00)
+    private val WarningInk = Color(WarningTextRgb)
     private val ErrorBackground = Color(0xFD, 0xE2, 0xE1)
     private val ErrorInk = Color(0xB4, 0x23, 0x18)
 }

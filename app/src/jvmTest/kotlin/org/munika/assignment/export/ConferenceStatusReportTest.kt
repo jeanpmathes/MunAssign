@@ -16,6 +16,7 @@ import org.munika.assignment.domain.model.HighSchoolerAnswerMapping
 import org.munika.assignment.domain.model.HighSchoolerStatus
 import org.munika.assignment.domain.model.PaymentStatus
 import org.munika.assignment.domain.model.PersonName
+import org.munika.assignment.domain.model.SchoolCapacityBucket
 import org.munika.assignment.domain.model.Position
 import org.munika.assignment.domain.model.PositionId
 import org.munika.assignment.domain.model.Question
@@ -64,7 +65,7 @@ class ConferenceStatusReportTest {
 
         assertEquals(
             CapacityStatus(
-                bucket = CapacityBucket.HighSchool,
+                bucket = SchoolCapacityBucket.HighSchool,
                 totalSlots = 6,
                 assigned = 1,
                 confirmed = 1,
@@ -103,7 +104,7 @@ class ConferenceStatusReportTest {
         }
 
         val report = ConferenceStatusReport.from(conference, generatedAt = Later)
-        val capacity = report.capacities.single { it.bucket == CapacityBucket.University }
+        val capacity = report.capacities.single { it.bucket == SchoolCapacityBucket.University }
 
         assertEquals(1, capacity.totalSlots)
         assertEquals(2, capacity.confirmed)
@@ -125,8 +126,8 @@ class ConferenceStatusReportTest {
                 destination.slots.first().assign(occupant, source, Now)
 
                 val report = ConferenceStatusReport.from(conference, Later)
-                val hs = report.capacities.single { it.bucket == CapacityBucket.HighSchool }
-                val uni = report.capacities.single { it.bucket == CapacityBucket.University }
+                val hs = report.capacities.single { it.bucket == SchoolCapacityBucket.HighSchool }
+                val uni = report.capacities.single { it.bucket == SchoolCapacityBucket.University }
 
                 assertEquals(if (isHighSchool) 0 else 1, hs.assigned)
                 assertEquals(if (isHighSchool) 1 else 0, uni.assigned)
@@ -158,8 +159,8 @@ class ConferenceStatusReportTest {
                     ipc.slots.single().assign(occupant, source, Now)
 
                     val report = ConferenceStatusReport.from(conference, Later)
-                    val hs = report.capacities.single { it.bucket == CapacityBucket.HighSchool }
-                    val uni = report.capacities.single { it.bucket == CapacityBucket.University }
+                    val hs = report.capacities.single { it.bucket == SchoolCapacityBucket.HighSchool }
+                    val uni = report.capacities.single { it.bucket == SchoolCapacityBucket.University }
 
                     assertEquals(if (targetMode == CommitteeMode.HighSchool) 1 else 0, hs.assigned)
                     assertEquals(if (targetMode == CommitteeMode.University) 1 else 0, uni.assigned)

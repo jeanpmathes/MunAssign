@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.munika.assignment.ui.viewmodel.SlotBoardStatus
 import org.munika.assignment.ui.viewmodel.SlotBoardUiState
+import org.munika.assignment.ui.theme.MunAssignColors
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -110,7 +111,7 @@ fun SlotRow(
                     enabled = assignmentEnabled,
                     modifier = Modifier.size(28.dp),
                 ) {
-                    Icon(Icons.Filled.SwapHoriz, contentDescription = "Review swaps", tint = NoPreferenceColor)
+                    Icon(Icons.Filled.SwapHoriz, contentDescription = "Review swaps", tint = MunAssignColors.UnrankedAssignment)
                 }
             }
             Spacer(Modifier.width(6.dp))
@@ -119,7 +120,7 @@ fun SlotRow(
                 Icon(
                     Icons.Filled.HeartBroken,
                     contentDescription = "Assigned outside delegate preferences",
-                    tint = NoPreferenceColor,
+                    tint = MunAssignColors.UnrankedAssignment,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -130,7 +131,7 @@ fun SlotRow(
                 Icon(
                     Icons.Filled.School,
                     contentDescription = "High-school delegate",
-                    tint = HighSchoolColor,
+                    tint = MunAssignColors.HighSchool,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -214,11 +215,11 @@ private fun SlotBoardStatus.style(): SlotStyle =
             emptyText = "",
             tooltip = "Pending assignment. It becomes confirmed when a later update includes it.",
             icon = Icons.Filled.HourglassEmpty,
-            accentColor = Color(0xFFB26A00),
-            borderColor = Color(0xFFB26A00).copy(alpha = 0.46f),
-            containerColor = Color(0xFFFFF4D6),
-            pillColor = Color(0xFFFFE2A8),
-            pillTextColor = Color(0xFF4A2B00),
+            accentColor = MunAssignColors.CautionAccent,
+            borderColor = MunAssignColors.CautionAccent.copy(alpha = 0.46f),
+            containerColor = MunAssignColors.PendingSlotContainer,
+            pillColor = MunAssignColors.CautionContainer,
+            pillTextColor = MunAssignColors.CautionContent,
         )
         SlotBoardStatus.Assigned -> SlotStyle(
             label = "Confirmed",
@@ -244,6 +245,3 @@ private data class SlotStyle(
     val pillColor: Color,
     val pillTextColor: Color,
 )
-
-private val HighSchoolColor = Color(0xFF8E24AA)
-private val NoPreferenceColor = Color(0xFFC2185B)

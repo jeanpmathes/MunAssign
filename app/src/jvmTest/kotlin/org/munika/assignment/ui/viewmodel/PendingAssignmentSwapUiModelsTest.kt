@@ -21,6 +21,7 @@ import org.munika.assignment.domain.model.Position
 import org.munika.assignment.domain.model.PositionId
 import org.munika.assignment.domain.model.Preference
 import org.munika.assignment.domain.model.PreferenceId
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.domain.model.Slot
 import org.munika.assignment.domain.model.SlotId
 
@@ -46,8 +47,8 @@ class PendingAssignmentSwapUiModelsTest {
         assertEquals("target (target) slot 1", swap.source.afterLabel)
         assertFalse(swap.source.heartbrokenAfter)
         assertTrue(swap.target.heartbrokenAfter)
-        assertEquals(DelegateSchoolFit.Match, swap.source.schoolFit)
-        assertEquals(DelegateSchoolFit.Mismatch, swap.target.schoolFit)
+        assertEquals(SchoolLevelFit.Match, swap.source.schoolFit)
+        assertEquals(SchoolLevelFit.Mismatch, swap.target.schoolFit)
         assertEquals(PaymentTierMismatchDirection.ReducedIntoFull, swap.source.paymentTierMismatch?.direction)
         assertEquals(PaymentTierMismatchDirection.FullIntoReduced, swap.target.paymentTierMismatch?.direction)
         val slots = fixture.conference.toAssignmentBoardUiState().committees.flatMap { it.positions }.flatMap { it.slots }

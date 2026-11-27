@@ -2,6 +2,7 @@ package org.munika.assignment.ui.viewmodel
 
 import org.munika.assignment.domain.model.Delegate
 import org.munika.assignment.domain.model.PendingAssignmentSwap
+import org.munika.assignment.domain.model.SchoolLevelFit
 import org.munika.assignment.domain.model.Slot
 
 data class PendingAssignmentSwapUiState(
@@ -20,7 +21,7 @@ data class SwapDelegateUiState(
     val beforeLabel: String,
     val afterLabel: String,
     val heartbrokenAfter: Boolean,
-    val schoolFit: DelegateSchoolFit,
+    val schoolFit: SchoolLevelFit,
     val paymentTierMismatch: PaymentTierMismatchUiState?,
     val paymentTierKnown: Boolean,
 )
@@ -40,15 +41,18 @@ fun PendingAssignmentSwap.toUiState(): PendingAssignmentSwapUiState = PendingAss
     target = targetDelegate.toSwapUiState(targetSlot, sourceSlot),
 )
 
-private fun Delegate.toSwapUiState(before: Slot, after: Slot): SwapDelegateUiState = SwapDelegateUiState(
-    delegateId = id.value,
-    name = displayName,
-    beforeLabel = before.swapLabel(),
-    afterLabel = after.swapLabel(),
-    heartbrokenAfter = preferences.none { it.position === after.position },
-    schoolFit = schoolFitFor(after.position),
-    paymentTierMismatch = paymentTierMismatchFor(after.position.committee),
-    paymentTierKnown = paymentTier != null,
-)
+private fun Delegate.toSwapUiState(before: Slot, after: Slot): SwapDelegateUiState {
+    val assessment = assessAssignmentTo(after.position)
+    return SwapDelegateUiState(
+        delegateId = id.value,
+        name = displayName,
+        beforeLabel = before.swapLabel(),
+        afterLabel = after.swapLabel(),
+        heartbrokenAfter = preferences.none { it.position === after.position },
+        schoolFit = assessment.schoolLevelFit,
+        paymentTierMismatch = assessment.paymentTier.toMismatchUiState(),
+        paymentTierKnown = assessment.paymentTier.fit.tierKnown,
+    )
+}
 
 private fun Slot.swapLabel(): String = "${position.committee.displayName} (${position.name}) slot $index"

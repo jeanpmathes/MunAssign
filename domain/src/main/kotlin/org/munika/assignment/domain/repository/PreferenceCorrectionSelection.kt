@@ -3,11 +3,8 @@ package org.munika.assignment.domain.repository
 import org.munika.assignment.domain.model.DelegateId
 import org.munika.assignment.domain.model.PositionId
 
-/** Identifies the origin of a value carried by a preference correction card. */
-enum class PreferenceValueOrigin {
-    Mymun,
-    Organizer,
-}
+/** Origin of a value carried by a correction command. */
+typealias PreferenceValueOrigin = org.munika.assignment.domain.model.PreferenceValueOrigin
 
 /** One target rank in an organizer-corrected preference sequence. */
 data class PreferenceCorrectionSelection(

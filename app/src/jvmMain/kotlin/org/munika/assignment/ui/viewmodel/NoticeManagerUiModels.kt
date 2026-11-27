@@ -3,8 +3,8 @@ package org.munika.assignment.ui.viewmodel
 import org.munika.assignment.domain.model.AnswerIssueSeverity
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.Delegate
-import org.munika.assignment.domain.model.QuestionAnswer
-import org.munika.assignment.domain.model.ResolvedAnswerIssue
+import org.munika.assignment.domain.model.DelegateIssue
+import org.munika.assignment.domain.model.issueInventory
 
 data class IssueManagerUiState(
     val openWarningCount: Int,
@@ -73,152 +73,31 @@ fun Conference.toIssueManagerUiState(delegateId: String? = null): IssueManagerUi
 fun Conference.toNoticeManagerUiState(delegateId: String? = null): IssueManagerUiState =
     toIssueManagerUiState(delegateId)
 
-private fun Delegate.issueRows(): List<IssueUiState> =
-    answers.flatMap { answer -> answer.openIssueRows() + answer.resolvedIssueRows() } +
-        openProfileIssues().map { issue ->
-            IssueUiState(
-                delegateId = id.value,
-                delegateName = displayName,
-                delegateIsHighSchooler = isHighSchooler,
-                questionId = null,
-                resolutionId = null,
-                validationLabel = "Profile validation",
-                questionText = null,
-                answerText = null,
-                issueKey = issue.key,
-                reasonText = issue.message,
-                severity = issue.severity.name,
-                isWarning = issue.severity == AnswerIssueSeverity.Warning,
-                resolved = false,
-                justificationText = null,
-                canResolve = true,
-                canAssignPaymentTier = false,
-            )
-        } +
-        resolvedProfileIssues().map { resolved ->
-            resolved.toIssueUiState(
-                delegate = this,
-                questionId = null,
-                validationLabel = "Profile validation",
-                questionText = null,
-                answerText = null,
-            )
-        } +
-        (openSchoolAssignmentIssues() + openUnpaidAssignmentIssues()).map { issue ->
-            IssueUiState(
-                delegateId = id.value,
-                delegateName = displayName,
-                delegateIsHighSchooler = isHighSchooler,
-                questionId = null,
-                resolutionId = null,
-                validationLabel = "Assignment validation",
-                questionText = null,
-                answerText = null,
-                issueKey = issue.key,
-                reasonText = issue.message,
-                severity = issue.severity.name,
-                isWarning = issue.severity == AnswerIssueSeverity.Warning,
-                resolved = false,
-                justificationText = null,
-                canResolve = true,
-                canAssignPaymentTier = false,
-            )
-        } +
-        (resolvedSchoolAssignmentIssues() + resolvedUnpaidAssignmentIssues()).map { resolved ->
-            resolved.toIssueUiState(
-                delegate = this,
-                questionId = null,
-                validationLabel = "Assignment validation",
-                questionText = null,
-                answerText = null,
-            )
-        } +
-        openPaymentTierIssues().map { issue ->
-            val isMissingTier = issue.key == Delegate.PaymentTierMissingIssueKey
-            IssueUiState(
-                delegateId = id.value,
-                delegateName = displayName,
-                delegateIsHighSchooler = isHighSchooler,
-                questionId = null,
-                resolutionId = null,
-                validationLabel = "Payment tier",
-                questionText = null,
-                answerText = null,
-                issueKey = issue.key,
-                reasonText = issue.message,
-                severity = issue.severity.name,
-                isWarning = issue.severity == AnswerIssueSeverity.Warning,
-                resolved = false,
-                justificationText = null,
-                canResolve = !isMissingTier,
-                canAssignPaymentTier = isMissingTier,
-            )
-        } +
-        resolvedPaymentTierIssues().map { resolved ->
-            resolved.toIssueUiState(
-                delegate = this,
-                questionId = null,
-                validationLabel = "Payment tier",
-                questionText = null,
-                answerText = null,
-            )
+private fun Delegate.issueRows(): Sequence<IssueUiState> =
+    issueInventory().map { entry ->
+        val answer = (entry.source as? DelegateIssue.Source.Answer)?.answer
+        val validationLabel = when (entry.source) {
+            is DelegateIssue.Source.Answer -> "Question validation"
+            DelegateIssue.Source.Profile -> "Profile validation"
+            DelegateIssue.Source.SchoolAssignment, DelegateIssue.Source.UnpaidAssignment -> "Assignment validation"
+            DelegateIssue.Source.PaymentTier -> "Payment tier"
         }
-
-private fun QuestionAnswer.openIssueRows(): List<IssueUiState> =
-    openIssues.map { issue ->
         IssueUiState(
-            delegateId = delegate.id.value,
-            delegateName = delegate.displayName,
-            delegateIsHighSchooler = delegate.isHighSchooler,
-            questionId = question.id.value,
-            resolutionId = null,
-            validationLabel = "Question validation",
-            questionText = question.displayLabel,
-            answerText = rawAnswer?.takeIf { it.isNotBlank() } ?: "No answer",
-            issueKey = issue.key,
-            reasonText = issue.message,
-            severity = issue.severity.name,
-            isWarning = issue.severity == AnswerIssueSeverity.Warning,
-            resolved = false,
-            justificationText = null,
-            canResolve = true,
-            canAssignPaymentTier = false,
+            delegateId = id.value,
+            delegateName = displayName,
+            delegateIsHighSchooler = isHighSchooler,
+            questionId = entry.questionId?.value,
+            resolutionId = entry.resolution?.id?.value,
+            validationLabel = validationLabel,
+            questionText = answer?.question?.displayLabel,
+            answerText = answer?.let { it.rawAnswer?.takeIf(String::isNotBlank) ?: "No answer" },
+            issueKey = entry.issue.key,
+            reasonText = entry.issue.message,
+            severity = entry.issue.severity.name,
+            isWarning = entry.issue.severity == AnswerIssueSeverity.Warning,
+            resolved = entry.resolution != null,
+            justificationText = entry.resolution?.justification,
+            canResolve = entry.resolution == null && entry.action == DelegateIssue.Action.Acknowledge,
+            canAssignPaymentTier = entry.action == DelegateIssue.Action.AssignPaymentTier,
         )
     }
-
-private fun QuestionAnswer.resolvedIssueRows(): List<IssueUiState> =
-    resolvedIssues.map { resolved ->
-        resolved.toIssueUiState(
-            delegate = delegate,
-            questionId = question.id.value,
-            validationLabel = "Question validation",
-            questionText = question.displayLabel,
-            answerText = rawAnswer?.takeIf { it.isNotBlank() } ?: "No answer",
-        )
-    }
-
-private fun ResolvedAnswerIssue.toIssueUiState(
-    delegate: Delegate,
-    questionId: String?,
-    validationLabel: String,
-    questionText: String?,
-    answerText: String?,
-): IssueUiState =
-    IssueUiState(
-        delegateId = delegate.id.value,
-        delegateName = delegate.displayName,
-        delegateIsHighSchooler = delegate.isHighSchooler,
-        questionId = questionId,
-        resolutionId = resolution.id.value,
-        validationLabel = validationLabel,
-        questionText = questionText,
-        answerText = answerText,
-        issueKey = issue.key,
-        reasonText = issue.message,
-        severity = issue.severity.name,
-        isWarning = issue.severity == AnswerIssueSeverity.Warning,
-        resolved = true,
-        justificationText = resolution.justification,
-        canResolve = false,
-        canAssignPaymentTier = false,
-    )

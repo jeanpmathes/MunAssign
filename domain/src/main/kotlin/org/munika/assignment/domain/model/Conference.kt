@@ -54,6 +54,12 @@ class Conference(
     val unassignedDelegates: List<Delegate>
         get() = delegates.filterNot { it in occupiedDelegates }
 
+    /** Returns slots in positions whose effective school level belongs to [bucket]. */
+    fun slotsForCapacity(bucket: SchoolCapacityBucket): List<Slot> =
+        positions.filter { position ->
+            SchoolCapacityBucket.fromEffectiveMode(position.effectiveCommitteeMode) == bucket
+        }.flatMap { position -> position.slots }
+
     val remainingHighSchoolReservationCount: Int
         get() = reservations.sumOf { it.remainingHighSchoolCount }
 

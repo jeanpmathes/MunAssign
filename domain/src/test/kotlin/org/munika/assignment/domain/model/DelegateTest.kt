@@ -190,6 +190,10 @@ class DelegateTest {
         assertTrue(unpaid.paymentTierIssues().isEmpty())
         assertTrue(inactive.paymentTierIssues().isEmpty())
         assertTrue(submitted.paymentTierIssues().isEmpty())
+        assertEquals(AssignmentEligibility.Eligible, eligiblePaid.assignmentEligibility)
+        assertEquals(AssignmentEligibility.Unpaid, unpaid.assignmentEligibility)
+        assertEquals(AssignmentEligibility.Inactive, inactive.assignmentEligibility)
+        assertEquals(AssignmentEligibility.UnusableApplicationStatus, submitted.assignmentEligibility)
     }
 
     @Test
@@ -206,11 +210,13 @@ class DelegateTest {
         )
 
         assertEquals(AnswerIssueSeverity.Warning, reducedInFull.paymentTierIssues().single().severity)
+        assertEquals(PaymentTierFit.ReducedIntoFull, reducedInFull.assessAssignmentTo(requireNotNull(reducedInFull.currentPosition)).paymentTier.fit)
         assertEquals(
             "Warning:payment_tier_reduced_in_full:committee-Full",
             reducedInFull.paymentTierIssues().single().key,
         )
         assertEquals(AnswerIssueSeverity.Notice, fullInReduced.paymentTierIssues().single().severity)
+        assertEquals(PaymentTierFit.FullIntoReduced, fullInReduced.assessAssignmentTo(requireNotNull(fullInReduced.currentPosition)).paymentTier.fit)
         assertEquals(
             "Notice:payment_tier_full_in_reduced:committee-Reduced",
             fullInReduced.paymentTierIssues().single().key,

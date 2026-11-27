@@ -10,6 +10,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+import org.munika.assignment.domain.model.PaymentTierMismatchIssueKey
 import org.sqlite.SQLiteConfig
 
 /**
@@ -21,35 +22,59 @@ import org.sqlite.SQLiteConfig
 class ConferenceTransferService(
     private val databasePath: Path = DatabaseFactory.defaultDatabasePath(),
 ) {
-    suspend fun exportConference(conferenceId: String, destinationPath: Path): Unit = withContext(Dispatchers.IO) {
+    private val inspector = MunAssignFileInspector()
+
+    suspend fun exportConference(conferenceId: String, destinationPath: Path): Unit =
         exportConference(databasePath, conferenceId, destinationPath)
-    }
 
     suspend fun exportConference(
         sourceDatabasePath: Path,
         conferenceId: String,
         destinationPath: Path,
+    ): Unit = exportConference(sourceDatabasePath, conferenceId, destinationPath, expectedSynchronizedFileId = null)
+
+    internal suspend fun exportConference(
+        sourceDatabasePath: Path,
+        conferenceId: String,
+        destinationPath: Path,
+        expectedSynchronizedFileId: String?,
     ): Unit = withContext(Dispatchers.IO) {
-        require(sourceDatabasePath.toAbsolutePath().normalize() != destinationPath.toAbsolutePath().normalize()) {
-            "Cannot export over the active MunAssign database."
-        }
+        requireExportDestination(sourceDatabasePath, destinationPath)
         Files.createDirectories(destinationPath.toAbsolutePath().parent)
         val tempPath = Files.createTempFile(destinationPath.toAbsolutePath().parent, "munassign-export-", ".tmp")
         Files.deleteIfExists(tempPath)
         try {
             TransactionManager.closeAndUnregister(DatabaseFactory.connect(tempPath))
             MunAssignFileMetadataStore(tempPath).setKind(MunAssignFileKind.ConferenceTransfer)
-            sqliteConnection(sourceDatabasePath).use { source ->
+            readSqliteSnapshot(sourceDatabasePath) { source ->
+                if (expectedSynchronizedFileId != null) {
+                    val identity = inspector.inspect(source)
+                        .requireSynchronizedIdentity(expectedSynchronizedFileId, conferenceId)
+                    require(identity.schemaVersion <= DatabaseFactory.CURRENT_SCHEMA_VERSION) {
+                        "This synchronized conference was created by a newer MunAssign version."
+                    }
+                }
                 sqliteConnection(tempPath).use { target ->
                     target.transaction {
                         exportConferenceRows(source, target, conferenceId)
                     }
                 }
             }
+            requireExportDestination(sourceDatabasePath, destinationPath)
             Files.move(tempPath, destinationPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         } catch (exception: Exception) {
             Files.deleteIfExists(tempPath)
             throw exception
+        }
+    }
+
+    private fun requireExportDestination(sourcePath: Path, destinationPath: Path) {
+        require(!sameFileLocation(sourcePath, destinationPath)) {
+            "Cannot export over the active MunAssign database."
+        }
+        val existing = inspector.inspect(destinationPath)
+        require(existing !is MunAssignFileInspection.Valid || existing.metadata.kind == MunAssignFileKind.ConferenceTransfer) {
+            "Choose a different destination. Export cannot overwrite an application database or synchronized conference."
         }
     }
 
@@ -74,8 +99,16 @@ class ConferenceTransferService(
         targetConferenceId: String,
         sourcePath: Path,
         allowSynchronizedSource: Boolean,
+    ): String = replaceConference(targetDatabasePath, targetConferenceId, sourcePath, allowSynchronizedSource, null)
+
+    internal suspend fun replaceConference(
+        targetDatabasePath: Path,
+        targetConferenceId: String,
+        sourcePath: Path,
+        allowSynchronizedSource: Boolean,
+        expectedSynchronizedFileId: String?,
     ): String = withContext(Dispatchers.IO) {
-        importConference(targetDatabasePath, sourcePath, targetConferenceId, allowSynchronizedSource)
+        importConference(targetDatabasePath, sourcePath, targetConferenceId, allowSynchronizedSource, expectedSynchronizedFileId)
     }
 
     private fun importConference(
@@ -83,19 +116,27 @@ class ConferenceTransferService(
         sourcePath: Path,
         replaceTargetConferenceId: String?,
         allowSynchronizedSource: Boolean,
+        expectedSynchronizedFileId: String? = null,
     ): String {
-        require(targetDatabasePath.toAbsolutePath().normalize() != sourcePath.toAbsolutePath().normalize()) {
+        require(!sameFileLocation(targetDatabasePath, sourcePath)) {
             "Cannot import the active MunAssign database."
         }
         require(Files.isRegularFile(sourcePath)) { "Transfer file does not exist." }
         val tempPath = Files.createTempFile("munassign-import-", ".db")
         try {
-            Files.copy(sourcePath, tempPath, StandardCopyOption.REPLACE_EXISTING)
+            copySqliteSnapshot(sourcePath, tempPath)
             validateTransferSchemaVersion(tempPath, allowSynchronizedSource)
             TransactionManager.closeAndUnregister(DatabaseFactory.connect(tempPath))
             sqliteConnection(tempPath).use { source ->
                 sqliteConnection(targetDatabasePath).use { target ->
                     return target.transaction {
+                        if (expectedSynchronizedFileId != null) {
+                            val identity = inspector.inspect(target)
+                                .requireSynchronizedIdentity(expectedSynchronizedFileId, replaceTargetConferenceId)
+                            require(identity.schemaVersion <= DatabaseFactory.CURRENT_SCHEMA_VERSION) {
+                                "This synchronized conference was created by a newer MunAssign version."
+                            }
+                        }
                         importConferenceRows(source, target, replaceTargetConferenceId)
                     }
                 }
@@ -107,12 +148,16 @@ class ConferenceTransferService(
         } catch (exception: Exception) {
             throw TransferException("The selected file is not a valid MunAssign transfer file.", exception)
         } finally {
-            Files.deleteIfExists(tempPath)
+            try {
+                Files.deleteIfExists(tempPath)
+            } catch (failure: java.io.IOException) {
+                System.err.println("Could not remove a temporary transfer database: ${failure.message}")
+            }
         }
     }
 
     private fun validateTransferSchemaVersion(path: Path, allowSynchronizedSource: Boolean) {
-        when (val inspection = MunAssignFileInspector().inspect(path)) {
+        when (val inspection = inspector.inspect(path)) {
             is MunAssignFileInspection.Invalid -> throw TransferException(inspection.message)
             is MunAssignFileInspection.LegacyTransfer -> {
                 if (inspection.schemaVersion > DatabaseFactory.CURRENT_SCHEMA_VERSION) {
@@ -301,10 +346,17 @@ class ConferenceTransferService(
                 .remap("question_id", questionIdMap)
         }
         copyImportedByConference(source, target, "answer_issue_resolutions", sourceConferenceId) { row ->
+            val issueKey = row.string("issue_key")
+            val remappedKey = if (row["question_id"] == null) {
+                PaymentTierMismatchIssueKey.remapCommittee(issueKey, committeeIdMap::get)
+            } else {
+                issueKey
+            }
             row.remap("id", issueResolutionIdMap)
                 .remap("conference_id", conferenceIdMap)
                 .remap("delegate_id", delegateIdMap)
                 .remapNullable("question_id", questionIdMap)
+                .plus("issue_key" to remappedKey)
         }
         copyImportedByIds(source, target, "reservation_delegate_links", "reservation_id", reservationIdMap.keys) { row ->
             row.remap("id", reservationLinkIdMap)

@@ -4,17 +4,12 @@ import java.time.Instant
 import org.munika.assignment.domain.model.AssignmentStatus
 import org.munika.assignment.domain.model.CommitteeMode
 import org.munika.assignment.domain.model.Conference
-import org.munika.assignment.domain.model.Delegate
 import org.munika.assignment.domain.model.PaymentStatus
-
-internal enum class CapacityBucket {
-    HighSchool,
-    University,
-}
+import org.munika.assignment.domain.model.SchoolCapacityBucket
 
 /** Mutually exclusive commitments against one school-level slot-capacity bucket. */
 internal data class CapacityStatus(
-    val bucket: CapacityBucket,
+    val bucket: SchoolCapacityBucket,
     val totalSlots: Int,
     val assigned: Int,
     val confirmed: Int,
@@ -59,7 +54,7 @@ internal data class ConferenceStatusReport(
                 lastMymunUpdateAt = conference.lastMymunUpdateAt,
                 totalSlots = conference.slots.size,
                 occupiedSlots = conference.slots.count { it.status != AssignmentStatus.Empty },
-                capacities = CapacityBucket.entries.map { bucket -> conference.capacityStatus(bucket) },
+                capacities = SchoolCapacityBucket.entries.map { bucket -> conference.capacityStatus(bucket) },
                 committees = conference.committees.map { committee ->
                     CommitteeStatus(
                         name = committee.displayName,
@@ -75,16 +70,14 @@ internal data class ConferenceStatusReport(
     }
 }
 
-private fun Conference.capacityStatus(bucket: CapacityBucket): CapacityStatus {
-    val bucketSlots = positions
-        .filter { position -> bucket.matches(position.effectiveCommitteeMode) }
-        .flatMap { it.slots }
+private fun Conference.capacityStatus(bucket: SchoolCapacityBucket): CapacityStatus {
+    val bucketSlots = slotsForCapacity(bucket)
     val assigned = bucketSlots.count { it.status != AssignmentStatus.Empty }
     val acceptedUnallocated = delegates.filter { delegate ->
         delegate.active &&
             delegate.currentSlot == null &&
             delegate.profile.isUsableForAssignment &&
-            bucket.matches(delegate)
+            delegate.personalSchoolCapacityBucket == bucket
     }
     val confirmed = acceptedUnallocated.count { it.paymentStatus == PaymentStatus.Paid }
     val accepted = acceptedUnallocated.count { it.paymentStatus == PaymentStatus.Unpaid }
@@ -93,13 +86,13 @@ private fun Conference.capacityStatus(bucket: CapacityBucket): CapacityStatus {
         .map { it.delegate }
         .distinctBy { it.id }
         .count { delegate ->
-            bucket.matches(delegate) &&
+            delegate.personalSchoolCapacityBucket == bucket &&
                 delegate.currentSlot == null &&
                 !delegate.profile.isUsableForAssignment
         }
     val unusedReservation = when (bucket) {
-        CapacityBucket.HighSchool -> remainingHighSchoolReservationCount
-        CapacityBucket.University -> remainingUniversityReservationCount
+        SchoolCapacityBucket.HighSchool -> remainingHighSchoolReservationCount
+        SchoolCapacityBucket.University -> remainingUniversityReservationCount
     }
     val reserved = otherReservationConsumers + unusedReservation
     val committedSlots = assigned + confirmed + accepted + reserved
@@ -115,15 +108,3 @@ private fun Conference.capacityStatus(bucket: CapacityBucket): CapacityStatus {
         overflow = (committedSlots - bucketSlots.size).coerceAtLeast(0),
     )
 }
-
-private fun CapacityBucket.matches(mode: CommitteeMode?): Boolean =
-    when (this) {
-        CapacityBucket.HighSchool -> mode == CommitteeMode.HighSchool
-        CapacityBucket.University -> mode == CommitteeMode.University
-    }
-
-private fun CapacityBucket.matches(delegate: Delegate): Boolean =
-    when (this) {
-        CapacityBucket.HighSchool -> delegate.isHighSchooler
-        CapacityBucket.University -> !delegate.isHighSchooler
-    }
