@@ -42,6 +42,8 @@ import org.munika.assignment.data.db.tables.LanguageLevelAnswerMappingTable
 import org.munika.assignment.data.db.tables.MunExperienceAnswerMappingTable
 import org.munika.assignment.data.db.tables.MymunUpdateFilenamePartTable
 import org.munika.assignment.data.db.tables.MymunUpdateFilenameSignatureTable
+import org.munika.assignment.data.db.tables.MymunUpdateIssueTable
+import org.munika.assignment.data.db.tables.MymunUpdateRunTable
 import org.munika.assignment.data.db.tables.PositionTable
 import org.munika.assignment.data.db.tables.PreferenceCompletionTable
 import org.munika.assignment.data.db.tables.PreferenceTable
@@ -49,6 +51,7 @@ import org.munika.assignment.data.db.tables.ReservationDelegateLinkTable
 import org.munika.assignment.data.db.tables.ReservationTable
 import org.munika.assignment.data.db.tables.SlotTable
 import org.munika.assignment.domain.model.Conference
+import org.munika.assignment.domain.repository.UpdateIssueSeverity
 
 /** Loads the current transaction snapshot and keeps Exposed rows outside the domain. */
 internal fun loadConferenceGraph(conferenceId: String): Conference {
@@ -260,9 +263,26 @@ internal fun loadConferenceGraph(conferenceId: String): Conference {
             )
         },
         mymunUpdateFilenameSignatures = loadMymunUpdateFilenameSignatureRows(conferenceId),
+        lastSuccessfulMymunSourceFilename = loadLastSuccessfulMymunSourceFilename(conferenceId),
     )
     return ConferenceGraphMapper.toDomain(rows)
 }
+
+private fun loadLastSuccessfulMymunSourceFilename(conferenceId: String): String? =
+    MymunUpdateRunTable.selectAll()
+        .where { MymunUpdateRunTable.conferenceId eq conferenceId }
+        .orderBy(
+            MymunUpdateRunTable.completedAtEpochMillis to SortOrder.DESC,
+            MymunUpdateRunTable.startedAtEpochMillis to SortOrder.DESC,
+        )
+        .firstOrNull { run ->
+            run[MymunUpdateRunTable.completedAtEpochMillis] != null &&
+                MymunUpdateIssueTable.selectAll().where {
+                    (MymunUpdateIssueTable.updateRunId eq run[MymunUpdateRunTable.id]) and
+                        (MymunUpdateIssueTable.severity eq UpdateIssueSeverity.Error.name)
+                }.none()
+        }
+        ?.get(MymunUpdateRunTable.sourceFilename)
 
 internal fun loadMymunUpdateFilenameSignatureRows(conferenceId: String): List<MymunUpdateFilenameSignatureRow> =
     MymunUpdateFilenameSignatureTable.selectAll()

@@ -181,10 +181,10 @@ internal fun ConferenceManagementDialog(
     management: ConferenceManagementController,
     updates: MymunUpdateController,
     desktop: DesktopActions,
+    onOpenAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val orderedConferences = remember { state.conferenceEntries.toMutableStateList() }
-    var addDialogOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ConferenceListItem?>(null) }
     var deleteTarget by remember { mutableStateOf<ConferenceListItem?>(null) }
     var resetPreferenceTarget by remember { mutableStateOf<ConferenceListItem?>(null) }
@@ -240,10 +240,7 @@ internal fun ConferenceManagementDialog(
                 }
                 WithTooltip("Create, import, or connect a conference.") {
                     OutlinedButton(
-                        onClick = {
-                            management.clearConferenceActionError()
-                            addDialogOpen = true
-                        },
+                        onClick = onOpenAdd,
                         enabled = !state.loading,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -260,32 +257,6 @@ internal fun ConferenceManagementDialog(
             }
         },
     )
-
-    if (addDialogOpen) {
-        AddConferenceDialog(
-            error = state.management.conferenceActionError,
-            onDismiss = {
-                addDialogOpen = false
-                management.clearConferenceActionError()
-            },
-            onCreateLocal = { name ->
-                if (management.createConference(name)) addDialogOpen = false
-            },
-            onImportLocal = {
-                addDialogOpen = false
-                desktop.importConferenceAsNew()
-            },
-            onCreateSynchronized = { name ->
-                addDialogOpen = false
-                desktop.createSynchronizedConference(name)
-            },
-            onConnectSynchronized = {
-                addDialogOpen = false
-                desktop.connectSynchronizedConference()
-            },
-            onClearError = management::clearConferenceActionError,
-        )
-    }
 
     renameTarget?.let { conference ->
         ConferenceNameDialog(
@@ -372,8 +343,9 @@ internal fun ConferenceManagementDialog(
 }
 
 @Composable
-private fun AddConferenceDialog(
+internal fun AddConferenceDialog(
     error: String?,
+    busy: Boolean,
     onDismiss: () -> Unit,
     onCreateLocal: (String) -> Unit,
     onImportLocal: () -> Unit,
@@ -395,7 +367,7 @@ private fun AddConferenceDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Add conference") },
         text = {
             Column(modifier = Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -403,6 +375,7 @@ private fun AddConferenceDialog(
                     ConferenceAddTab.entries.forEach { tab ->
                         Tab(
                             selected = selectedTab == tab,
+                            enabled = !busy,
                             onClick = {
                                 if (selectedTab != tab) onClearError()
                                 selectedTab = tab
@@ -425,6 +398,7 @@ private fun AddConferenceDialog(
                             onValueChange = { localName = it },
                             label = { Text("Conference name") },
                             singleLine = true,
+                            enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -438,6 +412,7 @@ private fun AddConferenceDialog(
                             onValueChange = { synchronizedName = it },
                             label = { Text("Conference name") },
                             singleLine = true,
+                            enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -450,7 +425,7 @@ private fun AddConferenceDialog(
         },
         confirmButton = {
             Button(
-                enabled = actionEnabled,
+                enabled = actionEnabled && !busy,
                 onClick = {
                     when (selectedTab) {
                         ConferenceAddTab.CreateLocal -> onCreateLocal(localName)
@@ -471,7 +446,7 @@ private fun AddConferenceDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
         },
     )
 }

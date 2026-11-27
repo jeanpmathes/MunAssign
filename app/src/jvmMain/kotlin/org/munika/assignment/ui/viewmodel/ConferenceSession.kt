@@ -195,6 +195,29 @@ internal class ConferenceSession(
 
     fun nextNoticeId(): Long = synchronized(lock) { ++noticeId }
 
+    fun submitConferenceAddition(action: suspend Operation.() -> Boolean): Boolean = synchronized(lock) {
+        if (state.value.closing || state.value.management.conferenceAdditionInProgress) return@synchronized false
+        changeManagement { it.copy(conferenceAdditionInProgress = true, conferenceActionError = null, transferNotice = null) }
+        submit {
+            var completed = false
+            try {
+                completed = action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                reportManagementError(failure.readableMessage())
+            } finally {
+                changeManagement {
+                    it.copy(
+                        conferenceAdditionInProgress = false,
+                        conferenceAdditionCompletedId = it.conferenceAdditionCompletedId + if (completed) 1L else 0L,
+                    )
+                }
+            }
+        }
+        true
+    }
+
     fun submit(action: suspend Operation.() -> Unit) {
         synchronized(lock) {
             if (state.value.closing) return

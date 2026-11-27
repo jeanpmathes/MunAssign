@@ -114,8 +114,9 @@ class QuestionAnswerTest {
             conference = conference,
             name = PersonName("Alex", "Kim"),
             email = null,
-            profile = DelegateProfile(null, null, null, null, null, null, null, null, null, null),
+            profile = DelegateProfile(null, null, null, null, null, null, null, null, null, "Accepted"),
             paymentStatus = paymentStatus,
+            paymentTier = PaymentTier.Full.takeIf { paymentStatus == PaymentStatus.Paid },
             isHeadDelegate = false,
         )
         return QuestionAnswer(QuestionAnswerId("answer"), delegate, question, "Yes")

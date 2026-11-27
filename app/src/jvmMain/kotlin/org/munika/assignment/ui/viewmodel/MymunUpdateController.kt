@@ -21,24 +21,30 @@ internal class MymunUpdateController(
         val selectedId = state.selectedConferenceId ?: return
         val conference = state.selectedConference ?: return
         val candidate = MymunUpdateFilenameCandidate.fromFilename(path.fileName.toString())
-        when (val assessment = candidate.assess(conference.mymunUpdateFilenameSignatures)) {
-            is MymunUpdateFilenameAssessment.FirstUse -> applyWorkbookUpdate(selectedId, path, candidate)
-            is MymunUpdateFilenameAssessment.Match -> applyWorkbookUpdate(selectedId, path, signatureToTrust = null)
-            is MymunUpdateFilenameAssessment.Empty -> change {
-                it.copy(pendingWorkbookUpdate = PendingWorkbookUpdate(
-                    selectedId, path, candidate, emptyList(), emptyList(), emptyList(), emptyCandidate = true,
-                ))
-            }
-            is MymunUpdateFilenameAssessment.Mismatch -> change {
-                it.copy(pendingWorkbookUpdate = PendingWorkbookUpdate(
-                    conferenceId = selectedId,
-                    path = path,
-                    candidate = candidate,
-                    expectedParts = assessment.closestSignature.parts.map { part -> part.displayValue },
-                    missingParts = assessment.missingParts,
-                    unexpectedParts = assessment.unexpectedParts,
-                    emptyCandidate = false,
-                ))
+        val assessment = candidate.assess(conference.mymunUpdateFilenameSignatures)
+        val previousExportDate = conference.lastMymunExportDate?.takeIf { previous ->
+            candidate.exportDate?.isBefore(previous) == true
+        }
+        when {
+            assessment is MymunUpdateFilenameAssessment.FirstUse && previousExportDate == null ->
+                applyWorkbookUpdate(selectedId, path, candidate)
+            assessment is MymunUpdateFilenameAssessment.Match && previousExportDate == null ->
+                applyWorkbookUpdate(selectedId, path, signatureToTrust = null)
+            else -> {
+                val mismatch = assessment as? MymunUpdateFilenameAssessment.Mismatch
+                change {
+                    it.copy(pendingWorkbookUpdate = PendingWorkbookUpdate(
+                        conferenceId = selectedId,
+                        path = path,
+                        candidate = candidate,
+                        expectedParts = mismatch?.closestSignature?.parts?.map { part -> part.displayValue }.orEmpty(),
+                        missingParts = mismatch?.missingParts.orEmpty(),
+                        unexpectedParts = mismatch?.unexpectedParts.orEmpty(),
+                        emptyCandidate = assessment is MymunUpdateFilenameAssessment.Empty,
+                        matchesTrustedSignature = assessment is MymunUpdateFilenameAssessment.Match,
+                        previousExportDate = previousExportDate,
+                    ))
+                }
             }
         }
     }
@@ -48,7 +54,7 @@ internal class MymunUpdateController(
         val pending = state.updates.pendingWorkbookUpdate ?: return
         cancelPendingWorkbookUpdate()
         if (state.selectedConferenceId == pending.conferenceId) {
-            applyWorkbookUpdate(pending.conferenceId, pending.path, pending.candidate.takeUnless { pending.emptyCandidate })
+            applyWorkbookUpdate(pending.conferenceId, pending.path, pending.candidate.takeUnless { pending.emptyCandidate || pending.matchesTrustedSignature })
         }
     }
 

@@ -33,7 +33,6 @@ import org.munika.assignment.ui.viewmodel.toQuestionConfigurationListUiState
 import org.munika.assignment.ui.viewmodel.toReservationManagerUiState
 
 internal sealed interface ConferenceDialog {
-    data object Create : ConferenceDialog
     data class Rename(val conference: ConferenceListItem) : ConferenceDialog
     data object Manage : ConferenceDialog
 }
@@ -46,6 +45,9 @@ internal fun ConferenceManagementRoute(
     updates: MymunUpdateController,
     desktop: DesktopActions,
     onClose: () -> Unit,
+    addDialogOpen: Boolean,
+    onOpenAdd: () -> Unit,
+    onCloseAdd: () -> Unit,
 ) {
     val error = state.management.conferenceActionError
     val dismiss = {
@@ -53,14 +55,6 @@ internal fun ConferenceManagementRoute(
         onClose()
     }
     when (dialog) {
-        ConferenceDialog.Create -> ConferenceNameDialog(
-            title = "Create conference",
-            confirmLabel = "Create",
-            initialName = "",
-            error = error,
-            onDismiss = dismiss,
-            onConfirm = { name -> if (management.createConference(name)) onClose() },
-        )
         is ConferenceDialog.Rename -> ConferenceNameDialog(
             title = "Rename conference",
             confirmLabel = "Rename",
@@ -69,8 +63,21 @@ internal fun ConferenceManagementRoute(
             onDismiss = dismiss,
             onConfirm = { name -> if (management.renameConference(dialog.conference.id, name)) onClose() },
         )
-        ConferenceDialog.Manage -> ConferenceManagementDialog(state, management, updates, desktop, dismiss)
+        ConferenceDialog.Manage -> ConferenceManagementDialog(state, management, updates, desktop, onOpenAdd, dismiss)
         null -> Unit
+    }
+
+    if (addDialogOpen) {
+        AddConferenceDialog(
+            error = error,
+            busy = state.management.conferenceAdditionInProgress,
+            onDismiss = onCloseAdd,
+            onCreateLocal = { management.createConference(it) },
+            onImportLocal = desktop.importConferenceAsNew,
+            onCreateSynchronized = desktop.createSynchronizedConference,
+            onConnectSynchronized = desktop.connectSynchronizedConference,
+            onClearError = management::clearConferenceActionError,
+        )
     }
 
     state.management.pendingConferenceReplace?.let { pending ->
@@ -187,16 +194,20 @@ private fun WorkbookFilenameMismatchDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Unexpected update filename") },
+        title = { Text(if (pending.previousExportDate != null) "Older update export" else "Unexpected update filename") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Selected file: ${pending.path.fileName}")
+                pending.previousExportDate?.let { previous ->
+                    Text("This export is dated ${pending.candidate.exportDate}; the last successful export was dated $previous.")
+                    Text("Updating may restore older delegate and assignment data.")
+                }
                 if (pending.emptyCandidate) {
                     Text(
                         "MunAssign could not identify conference-specific parts in this filename. " +
                             "This filename will require confirmation every time.",
                     )
-                } else {
+                } else if (pending.expectedParts.isNotEmpty() && !pending.matchesTrustedSignature) {
                     Text("This filename does not match a trusted filename for the selected conference.")
                     Text("Expected: ${pending.expectedParts.joinToString(" + ")}")
                     Text(

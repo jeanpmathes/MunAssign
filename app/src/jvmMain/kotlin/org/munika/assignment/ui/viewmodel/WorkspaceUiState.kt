@@ -1,6 +1,7 @@
 package org.munika.assignment.ui.viewmodel
 
 import java.nio.file.Path
+import java.time.LocalDate
 import org.munika.assignment.domain.model.Conference
 import org.munika.assignment.domain.model.MymunUpdateFilenameCandidate
 import org.munika.assignment.domain.model.MymunUpdateFilenameSignature
@@ -39,6 +40,8 @@ internal data class WorkspaceUiState(
 
 internal data class ConferenceManagementState(
     val conferenceActionError: String? = null,
+    val conferenceAdditionInProgress: Boolean = false,
+    val conferenceAdditionCompletedId: Long = 0L,
     val transferNotice: TransferNotice? = null,
     val pendingSynchronizedImportPath: Path? = null,
     val pendingConferenceReplace: PendingConferenceReplace? = null,
@@ -143,6 +146,8 @@ data class PendingWorkbookUpdate(
     val missingParts: List<String>,
     val unexpectedParts: List<String>,
     val emptyCandidate: Boolean,
+    val matchesTrustedSignature: Boolean = false,
+    val previousExportDate: LocalDate? = null,
 )
 
 data class WorkbookUpdateNotice(

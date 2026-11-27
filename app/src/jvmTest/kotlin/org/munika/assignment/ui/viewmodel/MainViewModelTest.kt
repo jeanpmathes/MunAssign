@@ -3,6 +3,7 @@ package org.munika.assignment.ui.viewmodel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.time.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -57,6 +58,96 @@ import org.munika.assignment.export.MarkdownSafetyExportTrigger
 
 class MainViewModelTest {
     @Test
+    fun `older trusted export waits for confirmation and does not stage signature again`() {
+        val filename = "mymun-2026-11-17-0853-KAMUN-Applications-Export.xlsx"
+        val trusted = MymunUpdateFilenameCandidate.fromFilename(filename).withIdentity(
+            MymunUpdateFilenameSignatureId("trusted"), Instant.EPOCH,
+        )
+        val conference = Conference(
+            ConferenceId("conference"), "KAMUN",
+            mymunUpdateFilenameSignatures = mutableListOf(trusted),
+            createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH,
+            lastMymunExportDate = LocalDate.of(2026, 11, 18),
+        )
+        var updateStarted = false
+        var staged: MymunUpdateFilenameCandidate? = null
+        val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference)) { _, _, candidate ->
+            updateStarted = true
+            staged = candidate
+            UpdateResult(true, emptyList())
+        }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
+
+        viewModel.updates.updateFromWorkbook(Path.of(filename))
+
+        assertFalse(updateStarted)
+        assertEquals(LocalDate.of(2026, 11, 18), requireNotNull(viewModel.session.state.value.updates.pendingWorkbookUpdate).previousExportDate)
+        viewModel.updates.cancelPendingWorkbookUpdate()
+        assertNull(viewModel.session.state.value.updates.pendingWorkbookUpdate)
+        assertFalse(updateStarted)
+
+        viewModel.updates.updateFromWorkbook(Path.of(filename))
+        viewModel.updates.confirmPendingWorkbookUpdate()
+        waitUntil { updateStarted }
+        assertNull(staged)
+        viewModel.close()
+    }
+
+    @Test
+    fun `equal newer and undated exports proceed without date confirmation`() {
+        for (date in listOf("2026-11-18-0853-", "2026-11-19-0853-", "")) {
+            val conference = Conference(
+                ConferenceId("conference"), "KAMUN", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH,
+                lastMymunExportDate = LocalDate.of(2026, 11, 18),
+            )
+            var updateStarted = false
+            val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference)) { _, _, _ ->
+                updateStarted = true
+                UpdateResult(true, emptyList())
+            }
+            waitUntil { viewModel.session.state.value.selectedConference === conference }
+
+            viewModel.updates.updateFromWorkbook(Path.of("mymun-${date}KAMUN-Applications-Export.xlsx"))
+
+            waitUntil { updateStarted }
+            assertNull(viewModel.session.state.value.updates.pendingWorkbookUpdate)
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun `older mismatching export combines warnings before trusting its new signature`() {
+        val trusted = MymunUpdateFilenameCandidate.fromFilename("KAMUN-Spring.xlsx").withIdentity(
+            MymunUpdateFilenameSignatureId("trusted"), Instant.EPOCH,
+        )
+        val conference = Conference(
+            ConferenceId("conference"), "KAMUN", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH,
+            mymunUpdateFilenameSignatures = mutableListOf(trusted),
+            lastMymunExportDate = LocalDate.of(2026, 11, 18),
+        )
+        var updateStarted = false
+        var staged: MymunUpdateFilenameCandidate? = null
+        val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference)) { _, _, candidate ->
+            updateStarted = true
+            staged = candidate
+            UpdateResult(true, emptyList())
+        }
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
+
+        viewModel.updates.updateFromWorkbook(Path.of("mymun-2026-11-17-0853-KAMUN-Autumn.xlsx"))
+
+        assertFalse(updateStarted)
+        val pending = requireNotNull(viewModel.session.state.value.updates.pendingWorkbookUpdate)
+        assertEquals(LocalDate.of(2026, 11, 18), pending.previousExportDate)
+        assertEquals(listOf("Spring"), pending.missingParts)
+        assertEquals(listOf("Autumn"), pending.unexpectedParts)
+        viewModel.updates.confirmPendingWorkbookUpdate()
+        waitUntil { updateStarted }
+        assertEquals(setOf("kamun", "autumn"), staged?.normalizedParts)
+        viewModel.close()
+    }
+
+    @Test
     fun `delayed conference creation refreshes list without replacing a newer selection`() {
         val conferenceA = Conference(ConferenceId("conference-a"), "Conference A", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val conferenceB = Conference(ConferenceId("conference-b"), "Conference B", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
@@ -75,6 +166,9 @@ class MainViewModelTest {
 
         assertTrue(viewModel.management.createConference("Created"))
         runBlocking { createStarted.await() }
+        assertTrue(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.management.createConference("Duplicate submission"))
         viewModel.session.selectConference("conference-b")
         assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
         assertNull(viewModel.session.state.value.selectedConference)
@@ -85,6 +179,8 @@ class MainViewModelTest {
         assertEquals("conference-b", viewModel.session.state.value.selectedConferenceId)
         assertSame(conferenceB, viewModel.session.state.value.selectedConference)
         assertNull(viewModel.session.state.value.management.conferenceActionError)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
         viewModel.close()
     }
 
@@ -138,6 +234,82 @@ class MainViewModelTest {
 
         waitUntil { viewModel.session.state.value.management.conferenceActionError != null }
         assertTrue("Database is locked." in requireNotNull(viewModel.session.state.value.management.conferenceActionError))
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.close()
+    }
+
+    @Test
+    fun `invalid conference name does not start or complete an addition`() {
+        val viewModel = viewModelWith(FakeConferenceRepository())
+
+        assertFalse(viewModel.management.createConference("  "))
+        assertFalse(viewModel.management.createSynchronizedConference("  ", Path.of("new.sync.munassign")))
+
+        assertTrue(requireNotNull(viewModel.session.state.value.management.conferenceActionError).isNotBlank())
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.close()
+    }
+
+    @Test
+    fun `local creation completion advances once for each successful addition`() {
+        val created = Conference(ConferenceId("created"), "Created", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val repository = FakeConferenceRepository(createdConferenceDeferred = CompletableDeferred(created))
+        val viewModel = viewModelWith(repository)
+
+        assertTrue(viewModel.management.createConference("First"))
+        assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertTrue(viewModel.management.createConference("Second"))
+        assertEquals(2L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        viewModel.close()
+    }
+
+    @Test
+    fun `local creation waits for conference index refresh before completing`() {
+        val existing = Conference(ConferenceId("existing"), "Existing", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val created = Conference(ConferenceId("created"), "Created", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val refreshed = CompletableDeferred<List<Conference>>()
+        val repository = FakeConferenceRepository(
+            initialConference = existing,
+            createdConferenceDeferred = CompletableDeferred(created),
+            conferencesAfterCreateDeferred = refreshed,
+        )
+        val viewModel = viewModelWith(repository)
+        waitUntil { viewModel.session.state.value.selectedConference === existing }
+
+        assertTrue(viewModel.management.createConference("Created"))
+
+        assertTrue(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertSame(existing, viewModel.session.state.value.selectedConference)
+        refreshed.complete(listOf(existing, created))
+
+        assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(listOf(existing.id.value, created.id.value), viewModel.session.state.value.conferenceEntries.map { it.id })
+        assertSame(created, viewModel.session.state.value.selectedConference)
+        viewModel.close()
+    }
+
+    @Test
+    fun `failed conference index refresh does not report successful addition`() {
+        val created = Conference(ConferenceId("created"), "Created", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val refreshed = CompletableDeferred<List<Conference>>()
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(
+                createdConferenceDeferred = CompletableDeferred(created),
+                conferencesAfterCreateDeferred = refreshed,
+            ),
+        )
+
+        assertTrue(viewModel.management.createConference("Created"))
+        refreshed.completeExceptionally(IllegalStateException("Catalog refresh failed."))
+
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertTrue("Catalog refresh failed." in requireNotNull(viewModel.session.state.value.management.conferenceActionError))
         viewModel.close()
     }
 
@@ -1008,6 +1180,47 @@ class MainViewModelTest {
         assertEquals("imported", store.load())
         assertEquals("Conference imported.", viewModel.session.state.value.management.transferNotice?.message)
         assertFalse(viewModel.session.state.value.loading)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.close()
+    }
+
+    @Test
+    fun `import addition stays in progress until imported conference is available`() {
+        val existing = Conference(ConferenceId("existing"), "Existing", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val imported = Conference(ConferenceId("imported"), "Imported", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val importedId = CompletableDeferred<String>()
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(initialConference = existing, conferences = listOf(existing, imported)),
+            conferenceTransfer = FakeConferenceTransferRunner(importedIdDeferred = importedId),
+        )
+        waitUntil { viewModel.session.state.value.selectedConference === existing }
+
+        viewModel.management.importConferenceAsNew(Path.of("import.munassign"))
+
+        assertTrue(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertSame(existing, viewModel.session.state.value.selectedConference)
+        importedId.complete(imported.id.value)
+
+        assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertSame(imported, viewModel.session.state.value.selectedConference)
+        viewModel.close()
+    }
+
+    @Test
+    fun `failed import exposes inline error without completing addition`() {
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(),
+            conferenceTransfer = FakeConferenceTransferRunner(importError = IllegalStateException("Invalid transfer.")),
+        )
+
+        viewModel.management.importConferenceAsNew(Path.of("invalid.munassign"))
+
+        assertTrue("Invalid transfer." in requireNotNull(viewModel.session.state.value.management.conferenceActionError))
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
         viewModel.close()
     }
 
@@ -1409,6 +1622,114 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `synchronized additions complete only after successful persistence`() {
+        for (operation in SynchronizedAddition.entries) {
+            val shared = Conference(ConferenceId("shared"), "Shared", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+            val result = CompletableDeferred<Result<Conference>>()
+            val importedId = CompletableDeferred<String>()
+            val workspace = FakeConferenceWorkspaceRunner(
+                entries = listOf(shared.synchronizedListItem()),
+                fileInspection = ConferenceFileInspection(ConferenceFileKind.SynchronizedConference),
+                additionResult = result,
+            )
+            val viewModel = viewModelWith(
+                FakeConferenceRepository(initialConference = shared),
+                conferenceTransfer = FakeConferenceTransferRunner(importedIdDeferred = importedId),
+                workspace = workspace,
+            )
+            waitUntil { viewModel.session.state.value.selectedConference === shared }
+
+            operation.start(viewModel)
+
+            assertTrue(viewModel.session.state.value.management.conferenceAdditionInProgress, operation.name)
+            assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId, operation.name)
+            if (operation == SynchronizedAddition.DetachedImport) {
+                importedId.complete(shared.id.value)
+            } else {
+                result.complete(Result.success(shared))
+            }
+
+            assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress, operation.name)
+            assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId, operation.name)
+            assertNull(viewModel.session.state.value.management.conferenceActionError, operation.name)
+            assertSame(shared, viewModel.session.state.value.selectedConference)
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun `failed synchronized additions remain available for retry without completing`() {
+        for (operation in SynchronizedAddition.entries) {
+            val shared = Conference(ConferenceId("shared"), "Shared", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+            val result = CompletableDeferred<Result<Conference>>()
+            val importedId = CompletableDeferred<String>()
+            val workspace = FakeConferenceWorkspaceRunner(
+                entries = listOf(shared.synchronizedListItem()),
+                fileInspection = ConferenceFileInspection(ConferenceFileKind.SynchronizedConference),
+                additionResult = result,
+            )
+            val viewModel = viewModelWith(
+                FakeConferenceRepository(initialConference = shared),
+                conferenceTransfer = FakeConferenceTransferRunner(importedIdDeferred = importedId),
+                workspace = workspace,
+            )
+            waitUntil { viewModel.session.state.value.selectedConference === shared }
+
+            operation.start(viewModel)
+            val failure = IllegalStateException("Shared file is inaccessible.")
+            if (operation == SynchronizedAddition.DetachedImport) {
+                importedId.completeExceptionally(failure)
+            } else {
+                result.complete(Result.failure(failure))
+            }
+
+            assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress, operation.name)
+            assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId, operation.name)
+            assertTrue("Shared file is inaccessible." in requireNotNull(viewModel.session.state.value.management.conferenceActionError), operation.name)
+            assertSame(shared, viewModel.session.state.value.selectedConference)
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun `synchronized import confirmation cancellation does not complete addition`() {
+        val workspace = FakeConferenceWorkspaceRunner(
+            entries = emptyList(),
+            fileInspection = ConferenceFileInspection(ConferenceFileKind.SynchronizedConference),
+        )
+        val viewModel = viewModelWith(FakeConferenceRepository(), workspace = workspace)
+        val source = Path.of("shared.sync.munassign")
+
+        viewModel.management.importConferenceAsNew(source)
+
+        assertEquals(source, viewModel.session.state.value.management.pendingSynchronizedImportPath)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.management.cancelSynchronizedImport()
+
+        assertNull(viewModel.session.state.value.management.pendingSynchronizedImportPath)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.close()
+    }
+
+    @Test
+    fun `import inspection failure exposes inline error without completing addition`() {
+        val viewModel = viewModelWith(
+            FakeConferenceRepository(),
+            workspace = FakeConferenceWorkspaceRunner(entries = emptyList(), inspectionError = IllegalStateException("Unreadable file.")),
+        )
+
+        viewModel.management.importConferenceAsNew(Path.of("unreadable.munassign"))
+
+        assertTrue("Unreadable file." in requireNotNull(viewModel.session.state.value.management.conferenceActionError))
+        assertNull(viewModel.session.state.value.management.pendingSynchronizedImportPath)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.close()
+    }
+
+    @Test
     fun `synchronized import is inspected before offering connect or detached import`() {
         val shared = Conference(ConferenceId("shared"), "Shared", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
         val repository = FakeConferenceRepository(initialConference = shared)
@@ -1425,10 +1746,13 @@ class MainViewModelTest {
         viewModel.management.importConferenceAsNew(sourcePath)
 
         assertEquals(sourcePath, viewModel.session.state.value.management.pendingSynchronizedImportPath)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
         assertNull(transfer.importSourcePath)
         viewModel.management.connectPendingSynchronizedImport()
         waitUntil { workspace.connectedPath == sourcePath }
         assertNull(viewModel.session.state.value.management.pendingSynchronizedImportPath)
+        assertEquals(1L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
         viewModel.close()
     }
 
@@ -1458,6 +1782,42 @@ class MainViewModelTest {
         waitUntil { viewModel.session.state.value.selectedConference === shared }
         assertEquals(shared.id.value, workspace.reloadedConferenceId)
         assertEquals(shared.id.value, viewModel.session.state.value.selectedConferenceId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        viewModel.close()
+    }
+
+    @Test
+    fun `moving conference to synchronized storage does not complete an addition`() {
+        val conference = Conference(ConferenceId("conference"), "Conference", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val moved = CompletableDeferred<Result<Conference>>()
+        val workspace = FakeConferenceWorkspaceRunner(entries = listOf(conference.synchronizedListItem()), additionResult = moved)
+        val viewModel = viewModelWith(FakeConferenceRepository(initialConference = conference), workspace = workspace)
+        waitUntil { viewModel.session.state.value.selectedConference === conference }
+
+        viewModel.management.moveConferenceToSynchronized(conference.id.value, Path.of("conference.sync.munassign"))
+
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        moved.complete(Result.success(conference))
+
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
+        assertNull(viewModel.session.state.value.management.conferenceActionError)
+        viewModel.close()
+    }
+
+    @Test
+    fun `renaming conference does not complete an addition`() {
+        val original = Conference(ConferenceId("conference"), "Original", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val renamed = Conference(original.id, "Renamed", createdAt = Instant.EPOCH, updatedAt = Instant.EPOCH)
+        val viewModel = viewModelWith(FakeConferenceRepository(initialConference = original, renamedConference = renamed))
+        waitUntil { viewModel.session.state.value.selectedConference === original }
+
+        assertTrue(viewModel.management.renameConference(original.id.value, renamed.name))
+
+        assertSame(renamed, viewModel.session.state.value.selectedConference)
+        assertEquals(0L, viewModel.session.state.value.management.conferenceAdditionCompletedId)
+        assertFalse(viewModel.session.state.value.management.conferenceAdditionInProgress)
         viewModel.close()
     }
 
@@ -1719,6 +2079,29 @@ class MainViewModelTest {
 
 private fun MainViewModel.close(): String? = runBlocking { shutdown() }
 
+private enum class SynchronizedAddition {
+    Create,
+    Connect,
+    DetachedImport,
+    ConnectFromImport;
+
+    fun start(viewModel: MainViewModel) {
+        val path = Path.of("shared.sync.munassign")
+        when (this) {
+            Create -> assertTrue(viewModel.management.createSynchronizedConference("New shared", path))
+            Connect -> viewModel.management.connectSynchronizedConference(path)
+            DetachedImport -> {
+                viewModel.management.importConferenceAsNew(path)
+                viewModel.management.confirmSynchronizedImportAsNew()
+            }
+            ConnectFromImport -> {
+                viewModel.management.importConferenceAsNew(path)
+                viewModel.management.connectPendingSynchronizedImport()
+            }
+        }
+    }
+}
+
 private fun Conference.synchronizedListItem(displayOrder: Int = 0): ConferenceListItem = ConferenceListItem(
     id = id.value,
     name = name,
@@ -1732,6 +2115,8 @@ private class FakeConferenceWorkspaceRunner(
     private val entries: List<ConferenceListItem>,
     private val fileInspection: ConferenceFileInspection = ConferenceFileInspection(ConferenceFileKind.ConferenceTransfer),
     private val connectedConference: Conference? = null,
+    private val additionResult: CompletableDeferred<Result<Conference>>? = null,
+    private val inspectionError: Exception? = null,
     private val reloadedConference: Conference? = null,
     private val reloadStarted: CompletableDeferred<Unit>? = null,
     private val reloadResult: CompletableDeferred<Conference?>? = null,
@@ -1746,14 +2131,14 @@ private class FakeConferenceWorkspaceRunner(
     override suspend fun listEntries(): List<ConferenceListItem> = entries
 
     override suspend fun createSynchronizedConference(name: String, destinationPath: Path): Conference =
-        error("Not used by this test.")
+        requireNotNull(additionResult).await().getOrThrow()
 
     override suspend fun moveConferenceToSynchronized(conferenceId: String, destinationPath: Path): Conference =
-        error("Not used by this test.")
+        requireNotNull(additionResult).await().getOrThrow()
 
     override suspend fun connectSynchronizedConference(path: Path): Conference {
         connectedPath = path
-        return requireNotNull(connectedConference)
+        return additionResult?.await()?.getOrThrow() ?: requireNotNull(connectedConference)
     }
 
     override suspend fun locateSynchronizedConference(conferenceId: String, path: Path): Conference =
@@ -1771,12 +2156,16 @@ private class FakeConferenceWorkspaceRunner(
         return result
     }
 
-    override fun inspectFile(path: Path): ConferenceFileInspection = fileInspection
+    override fun inspectFile(path: Path): ConferenceFileInspection {
+        inspectionError?.let { throw it }
+        return fileInspection
+    }
 
 }
 
 private class FakeConferenceTransferRunner(
     private val importedId: String = "imported",
+    private val importedIdDeferred: CompletableDeferred<String>? = null,
     private val replacedId: String = "replaced",
     private val exportError: Exception? = null,
     private val importError: Exception? = null,
@@ -1809,7 +2198,7 @@ private class FakeConferenceTransferRunner(
         transferStarted?.complete(Unit)
         transferGate?.await()
         importSourcePath = sourcePath
-        return ConferenceTransferResult(ConferenceId(importedId))
+        return ConferenceTransferResult(ConferenceId(importedIdDeferred?.await() ?: importedId))
     }
 
     override suspend fun replaceConference(
@@ -1862,8 +2251,10 @@ private class FakeConferenceRepository(
     private val initialConference: Conference? = null,
     private val conferences: List<Conference> = listOfNotNull(initialConference),
     private val createdConferenceDeferred: CompletableDeferred<Conference>? = null,
+    private val renamedConference: Conference? = null,
     private val createConferenceStarted: CompletableDeferred<Unit>? = null,
     private val conferencesAfterCreate: List<Conference>? = null,
+    private val conferencesAfterCreateDeferred: CompletableDeferred<List<Conference>>? = null,
     private val resolvedConference: Conference? = initialConference,
     private val resolveError: String? = null,
     private val resolveThrows: Exception? = null,
@@ -1946,10 +2337,10 @@ private class FakeConferenceRepository(
     override suspend fun listMymunUpdateFilenameSignatures(conferenceId: ConferenceId): List<MymunUpdateFilenameSignature> =
         currentConferences().first { it.id == conferenceId }.mymunUpdateFilenameSignatures.toList()
 
-    private fun currentConferences(): List<Conference> =
+    private suspend fun currentConferences(): List<Conference> =
         when {
             conferenceDeleted -> conferencesAfterDelete ?: conferences
-            conferenceCreated -> conferencesAfterCreate ?: conferences
+            conferenceCreated -> conferencesAfterCreateDeferred?.await() ?: conferencesAfterCreate ?: conferences
             else -> conferences
         }
 
@@ -1961,7 +2352,8 @@ private class FakeConferenceRepository(
         return created
     }
 
-    override suspend fun renameConference(conferenceId: ConferenceId, newName: String): Conference = unsupported()
+    override suspend fun renameConference(conferenceId: ConferenceId, newName: String): Conference =
+        renamedConference ?: unsupported()
 
     override suspend fun deleteConference(conferenceId: ConferenceId) {
         conferenceDeleted = true

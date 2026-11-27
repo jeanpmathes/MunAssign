@@ -16,9 +16,8 @@ internal class ConferenceManagementController(
     fun clearConferenceActionError() = session.reportManagementError(null)
 
     fun createConference(name: String): Boolean {
-        if (!validateName(name)) return false
-        openConference { repository.createConference(name.trim()) }
-        return true
+        if (session.state.value.management.conferenceAdditionInProgress || !validateName(name)) return false
+        return addConference { repository.createConference(name.trim()) }
     }
 
     fun renameConference(conferenceId: String, newName: String): Boolean {
@@ -52,16 +51,15 @@ internal class ConferenceManagementController(
     }
 
     fun createSynchronizedConference(name: String, destinationPath: Path): Boolean {
-        if (!validateName(name)) return false
-        openConference { requireWorkspace().createSynchronizedConference(name.trim(), destinationPath) }
-        return true
+        if (session.state.value.management.conferenceAdditionInProgress || !validateName(name)) return false
+        return addConference { requireWorkspace().createSynchronizedConference(name.trim(), destinationPath) }
     }
 
     fun moveConferenceToSynchronized(conferenceId: String, destinationPath: Path) =
         openConference { requireWorkspace().moveConferenceToSynchronized(conferenceId, destinationPath) }
 
     fun connectSynchronizedConference(path: Path) =
-        openConference { requireWorkspace().connectSynchronizedConference(path) }
+        addConference { requireWorkspace().connectSynchronizedConference(path) }
 
     fun locateSynchronizedConference(conferenceId: String, path: Path) =
         openConference { requireWorkspace().locateSynchronizedConference(conferenceId, path) }
@@ -98,17 +96,20 @@ internal class ConferenceManagementController(
             null
         }
 
-    fun importConferenceAsNew(sourcePath: Path) = session.submit {
-        if (workspace?.inspectFile(sourcePath)?.kind == ConferenceFileKind.SynchronizedConference) {
-            change { it.copy(pendingSynchronizedImportPath = sourcePath, transferNotice = null) }
-        } else {
-            importNow(sourcePath, synchronizedSource = false)
+    fun importConferenceAsNew(sourcePath: Path) {
+        session.submitConferenceAddition {
+            if (workspace?.inspectFile(sourcePath)?.kind == ConferenceFileKind.SynchronizedConference) {
+                change { it.copy(pendingSynchronizedImportPath = sourcePath) }
+                false
+            } else {
+                importNow(sourcePath, synchronizedSource = false)
+            }
         }
     }
 
     fun confirmSynchronizedImportAsNew() {
         val path = takeSynchronizedImportPath() ?: return
-        session.submit { importNow(path, synchronizedSource = true) }
+        session.submitConferenceAddition { importNow(path, synchronizedSource = true) }
     }
 
     fun connectPendingSynchronizedImport() {
@@ -159,11 +160,19 @@ internal class ConferenceManagementController(
         }
     }
 
-    private suspend fun ConferenceSession.Operation.importNow(sourcePath: Path, synchronizedSource: Boolean) {
-        finishTransfer("Conference imported.", "Import failed") {
-            val result = transfer.importConferenceAsNew(sourcePath, synchronizedSource)
-            refreshCommittedTransfer(result)
+    private suspend fun ConferenceSession.Operation.importNow(sourcePath: Path, synchronizedSource: Boolean): Boolean {
+        val result = try {
+            transfer.importConferenceAsNew(sourcePath, synchronizedSource)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            session.postTransferNotice("Import failed: ${failure.readableMessage()}")
+            throw failure
         }
+        val warning = refreshCommittedTransfer(result)
+        session.postTransferNotice(listOfNotNull("Conference imported.", warning).joinToString(" "))
+        // A retry must not duplicate a committed import. A failed refresh is reported separately.
+        return true
     }
 
     private fun runTransfer(
@@ -209,12 +218,17 @@ internal class ConferenceManagementController(
         }
     }
 
-    private fun openConference(action: suspend () -> Conference) = session.submit {
+    private fun addConference(action: suspend () -> Conference): Boolean = session.submitConferenceAddition {
+        openConferenceNow(action)
+        true
+    }
+
+    private fun openConference(action: suspend () -> Conference) = session.submit { openConferenceNow(action) }
+
+    private suspend fun ConferenceSession.Operation.openConferenceNow(action: suspend () -> Conference) {
         change { it.copy(conferenceActionError = null, transferNotice = null) }
-        try {
-            val conference = action()
-            refreshCatalog()
-            selectResult(conference)
+        val conference = try {
+            action()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -223,10 +237,12 @@ internal class ConferenceManagementController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (refreshFailure: Exception) {
-                failure.addSuppressed(refreshFailure)
+                if (refreshFailure !== failure) failure.addSuppressed(refreshFailure)
             }
-            session.reportManagementError(failure.readableMessage())
+            throw failure
         }
+        refreshCatalog()
+        selectResult(conference)
     }
 
     private fun removeConference(conferenceId: String, action: suspend () -> Unit) = session.submit {

@@ -78,6 +78,21 @@ internal fun MainScreen(
     val reservations = viewModel.reservations
     val questions = viewModel.questions
     var conferenceDialog by remember { mutableStateOf<ConferenceDialog?>(null) }
+    var addDialogOpen by remember { mutableStateOf(false) }
+    var lastAdditionCompletedId by remember { mutableStateOf(state.management.conferenceAdditionCompletedId) }
+    LaunchedEffect(state.management.conferenceAdditionCompletedId) {
+        if (state.management.conferenceAdditionCompletedId != lastAdditionCompletedId) {
+            lastAdditionCompletedId = state.management.conferenceAdditionCompletedId
+            addDialogOpen = false
+            conferenceDialog = null
+        }
+    }
+
+    fun openAddConference() {
+        management.clearConferenceActionError()
+        addDialogOpen = true
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val snackbarScope = rememberCoroutineScope()
 
@@ -99,7 +114,7 @@ internal fun MainScreen(
                 TopBar(
                     state = state,
                     onSelectConference = viewModel.session::selectConference,
-                    onOpenCreate = { openConferenceDialog(ConferenceDialog.Create) },
+                    onOpenCreate = ::openAddConference,
                     onOpenRename = { openConferenceDialog(ConferenceDialog.Rename(it)) },
                     onOpenManagement = { openConferenceDialog(ConferenceDialog.Manage) },
                     onToggleDelegateList = if (state.delegates.delegateListOpen) {
@@ -136,7 +151,7 @@ internal fun MainScreen(
                     when {
                         state.selectionLoading || (state.loading && state.conferenceEntries.isEmpty()) -> LoadingState()
                         state.conferenceEntries.isEmpty() -> NoConferenceState(
-                            onCreate = { openConferenceDialog(ConferenceDialog.Create) },
+                            onCreate = ::openAddConference,
                         )
                         conference == null -> UnavailableConferenceState(
                             entry = state.conferenceEntries.firstOrNull { it.id == state.selectedConferenceId },
@@ -174,6 +189,12 @@ internal fun MainScreen(
         updates = viewModel.updates,
         desktop = desktop,
         onClose = { conferenceDialog = null },
+        addDialogOpen = addDialogOpen,
+        onOpenAdd = ::openAddConference,
+        onCloseAdd = {
+            addDialogOpen = false
+            management.clearConferenceActionError()
+        },
     )
     MymunUpdateDialogs(state.selectedConference, state.updates, state.loading, viewModel.updates)
     QuestionConfigurationRoute(state.selectedConference, state.questions, questions)
@@ -232,9 +253,9 @@ private fun NoConferenceState(onCreate: () -> Unit) {
     ) {
         Text("No conferences yet", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(12.dp))
-        WithTooltip("Create the first conference.") {
+        WithTooltip("Create, import, or connect the first conference.") {
             Button(onClick = onCreate) {
-                Text("Create conference")
+                Text("Add conference")
             }
         }
     }
